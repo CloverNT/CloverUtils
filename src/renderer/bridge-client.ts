@@ -1,4 +1,4 @@
-import type { AntiRecallStreamEvent, CloverUtilsConfig, DeepPartial, PluginStats, PluginStatus, RecallNotice } from "../shared";
+import type { AntiRecallStreamEvent, CloverUtilsConfig, DeepPartial, PluginStats, PluginStatus, PokeStreamEvent, RecallNotice } from "../shared";
 
 import { bridge, log } from "clover:renderer";
 import {
@@ -98,6 +98,21 @@ export const cloverUtilsApi = {
                 const latest = batch[batch.length - 1];
                 if (latest) {
                     onChange(normalizeConfig(latest));
+                }
+            },
+        );
+    },
+
+    subscribePokeEvents(onEvent: (ev: PokeStreamEvent) => void): Promise<() => void> {
+        return pluginBridge.subscribe<PokeStreamEvent>(
+            BRIDGE_STREAM.POKE_EVENT,
+            batch => {
+                if (!Array.isArray(batch))
+                    return;
+                for (const ev of batch) {
+                    if (ev && typeof ev === "object" && typeof ev.targetUin === "string") {
+                        onEvent(ev);
+                    }
                 }
             },
         );

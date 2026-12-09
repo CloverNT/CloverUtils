@@ -204,6 +204,7 @@ function findVirtualRowElement(el: HTMLElement): HTMLElement | null {
 function resolveMsgIdFromDomOrRecord(
     el: HTMLElement,
     message: Record<string, unknown> | null,
+    allowLiveLookup = false,
 ): string {
     const fromRecord = message?.msgId;
     if (typeof fromRecord === "string" && fromRecord.trim() && fromRecord !== "0") {
@@ -218,10 +219,12 @@ function resolveMsgIdFromDomOrRecord(
         return rowEl.id;
     }
 
-    const liveMsg = chat.getMessage(el);
-    const liveId = liveMsg?.msgId;
-    if (typeof liveId === "string" && liveId.trim() && liveId !== "0") {
-        return liveId.trim();
+    if (allowLiveLookup) {
+        const liveMsg = chat.getMessage(el);
+        const liveId = liveMsg?.msgId;
+        if (typeof liveId === "string" && liveId.trim() && liveId !== "0") {
+            return liveId.trim();
+        }
     }
     return "";
 }
@@ -258,7 +261,7 @@ export class AntiRecallRendererFeature implements RendererFeature {
             if (!this.config.enabled)
                 return null;
             const msgRecord = message ?? null;
-            const msgId = resolveMsgIdFromDomOrRecord(el, msgRecord);
+            const msgId = resolveMsgIdFromDomOrRecord(el, msgRecord, true);
             const notice = (msgId
                 ? this.recalledMap.get(msgId)
                 : undefined)
@@ -341,12 +344,8 @@ export class AntiRecallRendererFeature implements RendererFeature {
         this.mountsByEl.set(el, mount);
 
         const bindAndSync = (): void => {
-            const latestRecord = chat.getMessage(el) ?? message;
-            const latestInline = extractInlineRecallNotice(latestRecord);
-            if (latestInline) {
-                this.recalledMap.set(latestInline.msgId, latestInline);
-            }
-            const nextId = resolveMsgIdFromDomOrRecord(el, latestRecord);
+            const fastId = resolveMsgIdFromDomOrRecord(el, null, false);
+            const nextId = fastId || resolveMsgIdFromDomOrRecord(el, message, true);
             this.updateMountMsgId(mount, nextId);
             this.syncMountDecoration(mount);
         };
@@ -460,7 +459,7 @@ export class AntiRecallRendererFeature implements RendererFeature {
 
         for (const mount of this.allMounts) {
             if (!mount.msgId) {
-                const resolved = resolveMsgIdFromDomOrRecord(mount.el, null);
+                const resolved = resolveMsgIdFromDomOrRecord(mount.el, null, true);
                 if (resolved) {
                     this.updateMountMsgId(mount, resolved);
                 }

@@ -1,7 +1,8 @@
 import type { Cleanup, FriendPokeEvent, GroupPokeEvent } from "@clovernt/sdk";
+import type { PokeStreamEvent } from "../../shared";
 
 import type { MainFeature, MainFeatureEnv } from "./types";
-import { parseIdSet } from "../../shared";
+import { BRIDGE_STREAM, parseIdSet } from "../../shared";
 import { normalizeUin } from "./types";
 
 const MAX_EVENT_AGE_MS = 60_000;
@@ -42,6 +43,13 @@ export class AutoPokeFeature implements MainFeature {
     init(env: MainFeatureEnv): void {
         this.env = env;
 
+        env.ctx.bridge.createStream(BRIDGE_STREAM.POKE_EVENT, {
+            exposure: "renderer",
+            capacity: 64,
+            maxBatchSize: 16,
+            overflow: "dropOldest",
+        });
+
         const groupEventId = env.ctx.events.on("clovernt:group-poke", (ev: GroupPokeEvent) => {
             void this.handleGroupPokeEvent(ev);
         });
@@ -70,11 +78,20 @@ export class AutoPokeFeature implements MainFeature {
         const targetUin = normalizeUin(ev.targetUin);
         const tsMs = toTimestampMs(ev.timestamp);
 
-        if (!self.uin || !groupId || !senderUin || !targetUin)
-            return;
-        if (targetUin !== self.uin || senderUin === self.uin)
+        if (!groupId || !senderUin || !targetUin)
             return;
         if (!isFreshTimestamp(tsMs))
+            return;
+
+        this.pushPokeStream({
+            isGroup: true,
+            groupId,
+            senderUin,
+            targetUin,
+            timestamp: tsMs || Date.now(),
+        });
+
+        if (!self.uin || targetUin !== self.uin || senderUin === self.uin)
             return;
 
         this.processVerifiedPoke({
@@ -92,11 +109,19 @@ export class AutoPokeFeature implements MainFeature {
         const targetUin = normalizeUin(ev.targetUin);
         const tsMs = toTimestampMs(ev.timestamp);
 
-        if (!self.uin || !senderUin || !targetUin)
-            return;
-        if (targetUin !== self.uin || senderUin === self.uin)
+        if (!senderUin || !targetUin)
             return;
         if (!isFreshTimestamp(tsMs))
+            return;
+
+        this.pushPokeStream({
+            isGroup: false,
+            senderUin,
+            targetUin,
+            timestamp: tsMs || Date.now(),
+        });
+
+        if (!self.uin || targetUin !== self.uin || senderUin === self.uin)
             return;
 
         this.processVerifiedPoke({
@@ -105,6 +130,17 @@ export class AutoPokeFeature implements MainFeature {
             targetUin,
             tsMs,
         });
+    }
+
+    private pushPokeStream(payload: PokeStreamEvent): void {
+        if (!this.env.config.get().chatInteraction.pokeAvatarSpring)
+            return;
+        try {
+            this.env.ctx.bridge.pushStream(BRIDGE_STREAM.POKE_EVENT, payload);
+        }
+        catch {
+            // ignore stream push error during window reload
+        }
     }
 
     private processVerifiedPoke(info: {
@@ -217,6 +253,13 @@ export class AutoPokeFeature implements MainFeature {
             this.env.stats.autoPokeCount += 1;
             this.env.stats.autoPokeGroupCount += 1;
             this.env.stats.lastPokeBackTime = Date.now();
+            this.pushPokeStream({
+                isGroup: true,
+                groupId: groupIdStr,
+                senderUin: this.env.getSelf().uin,
+                targetUin: targetUinStr,
+                timestamp: Date.now(),
+            });
         }
         catch (err) {
             this.env.ctx.logger.warn(
@@ -233,6 +276,12 @@ export class AutoPokeFeature implements MainFeature {
             this.env.stats.autoPokeCount += 1;
             this.env.stats.autoPokeFriendCount += 1;
             this.env.stats.lastPokeBackTime = Date.now();
+            this.pushPokeStream({
+                isGroup: false,
+                senderUin: this.env.getSelf().uin,
+                targetUin: targetUinStr,
+                timestamp: Date.now(),
+            });
         }
         catch (err) {
             this.env.ctx.logger.warn(

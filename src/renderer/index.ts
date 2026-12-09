@@ -5,28 +5,48 @@ import { page } from "clover:renderer";
 import { DEFAULT_CONFIG, PLUGIN_NAME } from "../shared";
 import { cloverUtilsApi, rendererLog } from "./bridge-client";
 import { AntiRecallRendererFeature } from "./features/anti-recall";
+import { ChatInteractionFeature } from "./features/chat-interaction";
 import { CjkSpacingFeature } from "./features/cjk-spacing";
 import { MarkdownRenderFeature } from "./features/markdown-render";
 import { ReactionEmojisFeature } from "./features/reaction-emojis";
 import { registerCloverUtilsSettingsPage } from "./ui/settings-page";
 
-/**
- * 注册所有渲染进程功能模块。后续扩展新 UI 功能只需在此数组中新增实例即可。
- */
-function createRendererFeatures(reactionEmojis: ReactionEmojisFeature): RendererFeature[] {
+function createRendererFeatures(
+    reactionEmojis: ReactionEmojisFeature,
+    chatInteraction: ChatInteractionFeature,
+): RendererFeature[] {
     return [
         reactionEmojis,
+        chatInteraction,
         new AntiRecallRendererFeature(),
         new MarkdownRenderFeature(),
         new CjkSpacingFeature(),
     ];
 }
 
+function shouldSkipChatFeatures(kind: string, url: string): boolean {
+    if (kind === "setting" || kind === "login" || kind === "profile") {
+        return true;
+    }
+    const lowerUrl = url.toLowerCase();
+    if (
+        lowerUrl.includes("login.html")
+        || lowerUrl.includes("qqbrowser")
+        || lowerUrl.includes("av-plugin")
+        || lowerUrl.includes("hiddenpoolbasewin=1")
+        || lowerUrl.startsWith("http://")
+        || lowerUrl.startsWith("https://")
+    ) {
+        return true;
+    }
+    return false;
+}
+
 export function initRenderer(): () => void {
     const unregisterSettings = registerCloverUtilsSettingsPage();
     const initialPage = page.info();
 
-    if (initialPage.kind === "setting" || initialPage.url.toLowerCase().includes("login.html")) {
+    if (shouldSkipChatFeatures(initialPage.kind, initialPage.url)) {
         rendererLog.debug(`${PLUGIN_NAME} skipped chat features in ${initialPage.kind} window`);
         return unregisterSettings;
     }
@@ -34,7 +54,10 @@ export function initRenderer(): () => void {
     const reactionEmojis = new ReactionEmojisFeature();
     reactionEmojis.installHooks();
 
-    const features = createRendererFeatures(reactionEmojis);
+    const chatInteraction = new ChatInteractionFeature();
+    chatInteraction.installHooks();
+
+    const features = createRendererFeatures(reactionEmojis, chatInteraction);
     let currentConfig: CloverUtilsConfig = structuredClone(DEFAULT_CONFIG);
     let initialized = false;
     let disposed = false;
@@ -49,6 +72,7 @@ export function initRenderer(): () => void {
         unsubscribeStream = null;
         if (!initialized) {
             reactionEmojis.dispose();
+            chatInteraction.dispose();
             return;
         }
         for (const feature of features.toReversed()) {
@@ -65,8 +89,12 @@ export function initRenderer(): () => void {
         const readyInfo = await page.whenReady();
         if (disposed)
             return;
-        if (readyInfo.kind === "setting") {
+        if (
+            shouldSkipChatFeatures(readyInfo.kind, readyInfo.url)
+            || (readyInfo.kind !== "main" && readyInfo.kind !== "chat" && readyInfo.kind !== "guild" && readyInfo.kind !== "record")
+        ) {
             reactionEmojis.dispose();
+            chatInteraction.dispose();
             return;
         }
 

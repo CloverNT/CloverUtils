@@ -1,19 +1,16 @@
 import type { Cleanup, CloverMenuItem, CloverStyleHandle } from "clover:renderer";
 import type { CloverUtilsConfig, MarkdownConfig, MarkdownMode } from "../../shared";
-
 import type { RendererFeature } from "./types";
-import {
-    chat,
 
-    dom,
-    ui,
-} from "clover:renderer";
+import { chat, dom, ui } from "clover:renderer";
 import { marked } from "marked";
 import { cloverUtilsApi, rendererLog } from "../bridge-client";
+import { highlightCode } from "./code-highlight";
 
 const STYLE_ID = "cloverutils-markdown-styles";
 const HOST_CLASS = "cu-md-host";
 const SOURCE_HIDDEN_CLASS = "cu-md-source-hidden";
+const SVG_NS = "http://www.w3.org/2000/svg";
 
 const ALLOWED_TAGS = new Set([
     "P",
@@ -48,15 +45,32 @@ const ALLOWED_TAGS = new Set([
     "INPUT",
 ]);
 
+const BLOCK_STRUCTURE_TAGS = new Set([
+    "H1",
+    "H2",
+    "H3",
+    "H4",
+    "H5",
+    "H6",
+    "UL",
+    "OL",
+    "BLOCKQUOTE",
+    "HR",
+]);
+
 const ALLOWED_LINK_PROTOCOLS = new Set(["http:", "https:", "mailto:"]);
 
 interface RenderedEntry {
     rawText: string;
     configSig: string;
     showRaw: boolean;
+    isSingleCode: boolean;
+    hasBlockStructure: boolean;
     hostEl: HTMLDivElement;
     bodyEl: HTMLDivElement;
-    toggleBtn?: HTMLButtonElement;
+    footerEl: HTMLDivElement;
+    footerLabelEl: HTMLSpanElement;
+    footerToggleBtn: HTMLButtonElement;
 }
 
 const MARKDOWN_CSS = `
@@ -64,62 +78,35 @@ const MARKDOWN_CSS = `
     display: none !important;
 }
 
+.msg-content-container.mix-message__container:not(.container--personalization):has(.${HOST_CLASS}.cu-md-flush-code:not(.cu-md-showing-raw)) {
+    padding: 0 !important;
+    background: transparent !important;
+}
+
 .${HOST_CLASS} {
     position: relative;
     display: block;
+    width: 100%;
     max-width: 100%;
     word-break: break-word;
 }
 
 .${HOST_CLASS}.cu-md-showing-raw {
-    display: inline-block;
-    vertical-align: top;
-}
-
-.${HOST_CLASS} .cu-md-toggle {
-    position: absolute;
-    top: -10px;
-    right: -4px;
-    z-index: 4;
-    padding: 1px 6px;
-    font-size: 11px;
-    line-height: 16px;
-    border-radius: 10px;
-    border: 1px solid rgba(128, 128, 128, 0.28);
-    background: var(--bg_middle_light, rgba(255, 255, 255, 0.92));
-    color: var(--text_secondary, #666);
-    cursor: pointer;
-    opacity: 0;
-    pointer-events: none;
-    transition: opacity 0.15s ease, background-color 0.15s ease;
-    user-select: none;
-}
-
-.msg-content-container:hover .${HOST_CLASS} .cu-md-toggle,
-.${HOST_CLASS}:hover .cu-md-toggle,
-.${HOST_CLASS}.cu-md-showing-raw .cu-md-toggle {
-    opacity: 0.92;
-    pointer-events: auto;
-}
-
-.${HOST_CLASS} .cu-md-toggle:hover {
-    opacity: 1;
-    color: var(--brand_standard, #0099ff);
-    border-color: var(--brand_standard, #0099ff);
-}
-
-body[q-theme="dark"] .${HOST_CLASS} .cu-md-toggle {
-    background: rgba(40, 42, 48, 0.92);
-    color: rgba(255, 255, 255, 0.78);
+    margin-top: 6px;
 }
 
 .cu-md-body {
     font-size: inherit;
-    line-height: 1.58;
+    line-height: 1.6;
     color: inherit;
     user-select: text;
     max-width: 100%;
     overflow-wrap: anywhere;
+}
+
+.cu-md-body[hidden],
+.cu-md-footer[hidden] {
+    display: none !important;
 }
 
 .cu-md-body > :first-child {
@@ -140,123 +127,252 @@ body[q-theme="dark"] .${HOST_CLASS} .cu-md-toggle {
 .cu-md-body h4,
 .cu-md-body h5,
 .cu-md-body h6 {
-    margin: 0.65em 0 0.35em;
-    font-weight: 600;
+    margin: 0.7em 0 0.35em;
+    font-weight: 650;
     line-height: 1.35;
 }
 
-.cu-md-body h1 { font-size: 1.32em; border-bottom: 1px solid rgba(128, 128, 128, 0.25); padding-bottom: 0.2em; }
-.cu-md-body h2 { font-size: 1.18em; border-bottom: 1px solid rgba(128, 128, 128, 0.18); padding-bottom: 0.15em; }
-.cu-md-body h3 { font-size: 1.08em; }
-.cu-md-body h4, .cu-md-body h5, .cu-md-body h6 { font-size: 1em; }
+.cu-md-body h1 {
+    font-size: 1.3em;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.24);
+    padding-bottom: 0.22em;
+}
 
-.cu-md-body strong, .cu-md-body b { font-weight: 650; }
-.cu-md-body em, .cu-md-body i { font-style: italic; }
-.cu-md-body del, .cu-md-body s { text-decoration: line-through; opacity: 0.78; }
+.cu-md-body h2 {
+    font-size: 1.16em;
+    border-bottom: 1px solid rgba(128, 128, 128, 0.18);
+    padding-bottom: 0.16em;
+}
+
+.cu-md-body h3 {
+    font-size: 1.06em;
+}
+
+.cu-md-body h4,
+.cu-md-body h5,
+.cu-md-body h6 {
+    font-size: 1em;
+}
+
+.cu-md-body strong,
+.cu-md-body b {
+    font-weight: 650;
+}
+
+.cu-md-body em,
+.cu-md-body i {
+    font-style: italic;
+}
+
+.cu-md-body del,
+.cu-md-body s {
+    text-decoration: line-through;
+    opacity: 0.76;
+}
 
 .cu-md-body ul,
 .cu-md-body ol {
-    margin: 0.4em 0;
+    margin: 0.42em 0;
     padding-left: 1.45em;
 }
 
-.cu-md-body ul { list-style-type: disc; }
-.cu-md-body ol { list-style-type: decimal; }
-.cu-md-body li { margin: 0.18em 0; }
+.cu-md-body ul {
+    list-style-type: disc;
+}
+
+.cu-md-body ol {
+    list-style-type: decimal;
+}
+
+.cu-md-body li {
+    margin: 0.2em 0;
+}
+
 .cu-md-body li > input[type="checkbox"] {
-    margin-right: 0.4em;
+    margin-right: 0.42em;
     vertical-align: middle;
     pointer-events: none;
 }
 
 .cu-md-body blockquote {
-    margin: 0.45em 0;
-    padding: 0.25em 0.75em;
-    border-left: 3px solid rgba(128, 128, 128, 0.48);
-    background: rgba(128, 128, 128, 0.08);
+    margin: 0.48em 0;
+    padding: 0.3em 0.8em;
+    border-left: 3px solid var(--brand_standard, #0099ff);
+    background: rgba(128, 128, 128, 0.09);
     border-radius: 0 6px 6px 0;
-    opacity: 0.92;
+    opacity: 0.94;
 }
 
 .cu-md-body hr {
     border: none;
-    border-top: 1px solid rgba(128, 128, 128, 0.28);
+    border-top: 1px solid rgba(128, 128, 128, 0.25);
     margin: 0.65em 0;
 }
 
 .cu-md-body a.cu-md-link {
-    color: var(--text_link, #0077ff);
+    color: var(--text_link, #0969da);
     text-decoration: underline;
     text-underline-offset: 2px;
     cursor: pointer;
 }
 
 .cu-md-body code.cu-md-inline-code {
-    font-family: var(--clovernt-mono-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-    font-size: 0.88em;
-    padding: 0.12em 0.38em;
+    font-family: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 0.87em;
+    padding: 0.14em 0.42em;
     margin: 0 0.1em;
-    border-radius: 4px;
-    background: rgba(128, 128, 128, 0.14);
+    border-radius: 5px;
+    background: rgba(127, 132, 142, 0.16);
+    border: 1px solid rgba(127, 132, 142, 0.14);
 }
 
+/* Code Block Card (Opaque IDE Surface) */
 .cu-md-code-block {
-    margin: 0.5em 0;
-    border-radius: 8px;
-    overflow: hidden;
-    border: 1px solid rgba(128, 128, 128, 0.2);
-    background: rgba(0, 0, 0, 0.045);
+    margin: 0.52em 0;
+    min-width: min(200px, 100%);
     max-width: 100%;
+    border-radius: 9px;
+    overflow: hidden;
+    background: #f6f8fa;
+    color: #24292f;
+    border: 1px solid rgba(31, 35, 40, 0.13);
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04);
+}
+
+.${HOST_CLASS}.cu-md-flush-code:not(.cu-md-showing-raw) .cu-md-code-block {
+    margin: 0;
+    border-radius: 12px;
 }
 
 body[q-theme="dark"] .cu-md-code-block {
-    background: rgba(0, 0, 0, 0.32);
-    border-color: rgba(255, 255, 255, 0.1);
+    background: #181b22;
+    color: #dce0e8;
+    border-color: rgba(255, 255, 255, 0.11);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
 }
 
 .cu-md-code-header {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 4px 10px;
-    font-size: 11px;
-    background: rgba(128, 128, 128, 0.1);
-    border-bottom: 1px solid rgba(128, 128, 128, 0.14);
+    gap: 16px;
+    padding: 5px 10px 5px 12px;
+    font-size: 11.5px;
+    line-height: 18px;
+    background: #eef1f5;
+    color: #57606a;
+    border-bottom: 1px solid rgba(31, 35, 40, 0.09);
     user-select: none;
+    white-space: nowrap;
+}
+
+body[q-theme="dark"] .cu-md-code-header {
+    background: #21252f;
+    color: #9ca3af;
+    border-bottom-color: rgba(255, 255, 255, 0.08);
 }
 
 .cu-md-code-lang {
-    font-family: var(--clovernt-mono-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
-    opacity: 0.78;
-    text-transform: lowercase;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-family: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    font-size: 11.5px;
+    font-weight: 550;
+    letter-spacing: 0.01em;
+    color: inherit;
+    overflow: hidden;
+    text-overflow: ellipsis;
 }
 
-.cu-md-copy-btn {
+.cu-md-code-lang::before {
+    content: "";
+    display: inline-block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: 0.45;
+    flex-shrink: 0;
+}
+
+.cu-md-code-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex-shrink: 0;
+}
+
+.cu-md-action-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
     border: none;
     background: transparent;
     color: inherit;
-    font-size: 11px;
-    padding: 1px 6px;
-    border-radius: 4px;
+    font-family: inherit;
+    font-size: 11.5px;
+    line-height: 16px;
+    padding: 2px 7px;
+    border-radius: 5px;
     cursor: pointer;
-    opacity: 0.78;
-    transition: opacity 0.15s ease, background-color 0.15s ease;
+    white-space: nowrap;
+    flex-shrink: 0;
+    opacity: 0.84;
+    transition: opacity 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+    user-select: none;
 }
 
-.cu-md-copy-btn:hover {
+.cu-md-action-btn:hover {
     opacity: 1;
-    background: rgba(128, 128, 128, 0.18);
+    background: rgba(127, 132, 142, 0.16);
+}
+
+.cu-md-action-btn:active {
+    background: rgba(127, 132, 142, 0.24);
+}
+
+.cu-md-action-btn.is-copied {
+    color: #15803d;
+    opacity: 1;
+}
+
+body[q-theme="dark"] .cu-md-action-btn.is-copied {
+    color: #4ade80;
+}
+
+.cu-md-action-btn svg {
+    width: 12px;
+    height: 12px;
+    flex-shrink: 0;
 }
 
 .cu-md-code-block pre {
     margin: 0;
-    padding: 8px 10px;
+    padding: 10px 14px;
     overflow-x: auto;
-    font-family: var(--clovernt-mono-font, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace);
+    font-family: "JetBrains Mono", "Cascadia Code", "Cascadia Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
     font-size: 12.5px;
-    line-height: 1.5;
+    line-height: 1.58;
     tab-size: 4;
     white-space: pre;
+}
+
+.cu-md-code-block pre::-webkit-scrollbar {
+    height: 6px;
+}
+
+.cu-md-code-block pre::-webkit-scrollbar-track {
+    background: transparent;
+}
+
+.cu-md-code-block pre::-webkit-scrollbar-thumb {
+    border-radius: 3px;
+    background: rgba(127, 132, 142, 0.28);
+}
+
+.cu-md-code-block pre::-webkit-scrollbar-thumb:hover {
+    background: rgba(127, 132, 142, 0.45);
 }
 
 .cu-md-code-block pre code {
@@ -264,26 +380,236 @@ body[q-theme="dark"] .cu-md-code-block {
     background: transparent;
     padding: 0;
     margin: 0;
+    border: none;
     white-space: pre;
+    color: inherit;
 }
 
-.cu-hl-kw { color: #a626a4; font-weight: 500; }
-.cu-hl-str { color: #50a14f; }
-.cu-hl-num { color: #986801; }
-.cu-hl-cmt { color: #8c8c96; font-style: italic; }
-.cu-hl-type { color: #c18401; }
+/* Bottom Footer Bar (Raw Mode & Multi-block Markdown) */
+.cu-md-footer {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 10px;
+    width: 100%;
+    margin-top: 6px;
+    padding-top: 5px;
+    border-top: 1px solid rgba(127, 132, 142, 0.18);
+    font-size: 11.5px;
+    line-height: 16px;
+    user-select: none;
+    white-space: nowrap;
+}
 
-body[q-theme="dark"] .cu-hl-kw { color: #c678dd; }
-body[q-theme="dark"] .cu-hl-str { color: #98c379; }
-body[q-theme="dark"] .cu-hl-num { color: #d19a66; }
-body[q-theme="dark"] .cu-hl-cmt { color: #7f848e; }
-body[q-theme="dark"] .cu-hl-type { color: #e5c07b; }
+.cu-md-footer.is-raw-mode {
+    justify-content: space-between;
+}
 
+.cu-md-footer-label {
+    font-size: 11px;
+    opacity: 0.62;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+/* highlight.js Syntax Palette — Light Mode */
+.cu-md-code-block .hljs-keyword,
+.cu-md-code-block .hljs-doctag,
+.cu-md-code-block .hljs-template-tag,
+.cu-md-code-block .hljs-meta .hljs-keyword {
+    color: #9333ea;
+    font-weight: 520;
+}
+
+.cu-md-code-block .hljs-type,
+.cu-md-code-block .hljs-title.class_,
+.cu-md-code-block .hljs-title.class_.inherited__ {
+    color: #b45309;
+}
+
+.cu-md-code-block .hljs-title,
+.cu-md-code-block .hljs-title.function_,
+.cu-md-code-block .hljs-section {
+    color: #1d4ed8;
+}
+
+.cu-md-code-block .hljs-built_in,
+.cu-md-code-block .hljs-symbol {
+    color: #0e7490;
+}
+
+.cu-md-code-block .hljs-string,
+.cu-md-code-block .hljs-regexp,
+.cu-md-code-block .hljs-meta .hljs-string {
+    color: #15803d;
+}
+
+.cu-md-code-block .hljs-char.escape_ {
+    color: #0e7490;
+    font-weight: 550;
+}
+
+.cu-md-code-block .hljs-number,
+.cu-md-code-block .hljs-literal,
+.cu-md-code-block .hljs-variable.constant_ {
+    color: #c2410c;
+}
+
+.cu-md-code-block .hljs-variable.language_,
+.cu-md-code-block .hljs-meta,
+.cu-md-code-block .hljs-name,
+.cu-md-code-block .hljs-selector-tag {
+    color: #be123c;
+}
+
+.cu-md-code-block .hljs-attr,
+.cu-md-code-block .hljs-attribute,
+.cu-md-code-block .hljs-property,
+.cu-md-code-block .hljs-variable,
+.cu-md-code-block .hljs-template-variable,
+.cu-md-code-block .hljs-selector-attr {
+    color: #0550ae;
+}
+
+.cu-md-code-block .hljs-selector-class,
+.cu-md-code-block .hljs-selector-id,
+.cu-md-code-block .hljs-selector-pseudo {
+    color: #b45309;
+}
+
+.cu-md-code-block .hljs-operator,
+.cu-md-code-block .hljs-punctuation,
+.cu-md-code-block .hljs-tag {
+    color: #57606a;
+}
+
+.cu-md-code-block .hljs-comment,
+.cu-md-code-block .hljs-quote,
+.cu-md-code-block .hljs-code,
+.cu-md-code-block .hljs-formula {
+    color: #6e7781;
+    font-style: italic;
+}
+
+.cu-md-code-block .hljs-addition {
+    color: #166534;
+    background-color: rgba(34, 197, 94, 0.15);
+}
+
+.cu-md-code-block .hljs-deletion {
+    color: #991b1b;
+    background-color: rgba(239, 68, 68, 0.15);
+}
+
+.cu-md-code-block .hljs-bullet {
+    color: #c2410c;
+}
+
+.cu-md-code-block .hljs-emphasis {
+    font-style: italic;
+}
+
+.cu-md-code-block .hljs-strong {
+    font-weight: 650;
+}
+
+/* highlight.js Syntax Palette — Dark Mode (One Dark Pro Inspired) */
+body[q-theme="dark"] .cu-md-code-block .hljs-keyword,
+body[q-theme="dark"] .cu-md-code-block .hljs-doctag,
+body[q-theme="dark"] .cu-md-code-block .hljs-template-tag,
+body[q-theme="dark"] .cu-md-code-block .hljs-meta .hljs-keyword {
+    color: #c678dd;
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-type,
+body[q-theme="dark"] .cu-md-code-block .hljs-title.class_,
+body[q-theme="dark"] .cu-md-code-block .hljs-title.class_.inherited__ {
+    color: #e5c07b;
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-title,
+body[q-theme="dark"] .cu-md-code-block .hljs-title.function_,
+body[q-theme="dark"] .cu-md-code-block .hljs-section {
+    color: #61afef;
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-built_in,
+body[q-theme="dark"] .cu-md-code-block .hljs-symbol {
+    color: #56b6c2;
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-string,
+body[q-theme="dark"] .cu-md-code-block .hljs-regexp,
+body[q-theme="dark"] .cu-md-code-block .hljs-meta .hljs-string {
+    color: #98c379;
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-char.escape_ {
+    color: #56b6c2;
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-number,
+body[q-theme="dark"] .cu-md-code-block .hljs-literal,
+body[q-theme="dark"] .cu-md-code-block .hljs-variable.constant_ {
+    color: #d19a66;
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-variable.language_,
+body[q-theme="dark"] .cu-md-code-block .hljs-meta,
+body[q-theme="dark"] .cu-md-code-block .hljs-name,
+body[q-theme="dark"] .cu-md-code-block .hljs-selector-tag {
+    color: #e06c75;
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-attr,
+body[q-theme="dark"] .cu-md-code-block .hljs-attribute,
+body[q-theme="dark"] .cu-md-code-block .hljs-property,
+body[q-theme="dark"] .cu-md-code-block .hljs-variable,
+body[q-theme="dark"] .cu-md-code-block .hljs-template-variable,
+body[q-theme="dark"] .cu-md-code-block .hljs-selector-attr {
+    color: #79c0ff;
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-selector-class,
+body[q-theme="dark"] .cu-md-code-block .hljs-selector-id,
+body[q-theme="dark"] .cu-md-code-block .hljs-selector-pseudo {
+    color: #e5c07b;
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-operator,
+body[q-theme="dark"] .cu-md-code-block .hljs-punctuation,
+body[q-theme="dark"] .cu-md-code-block .hljs-tag {
+    color: #99a3b3;
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-comment,
+body[q-theme="dark"] .cu-md-code-block .hljs-quote,
+body[q-theme="dark"] .cu-md-code-block .hljs-code,
+body[q-theme="dark"] .cu-md-code-block .hljs-formula {
+    color: #7f848e;
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-addition {
+    color: #86efac;
+    background-color: rgba(34, 197, 94, 0.16);
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-deletion {
+    color: #fca5a5;
+    background-color: rgba(239, 68, 68, 0.18);
+}
+
+body[q-theme="dark"] .cu-md-code-block .hljs-bullet {
+    color: #d19a66;
+}
+
+/* GFM Tables */
 .cu-md-table-wrap {
-    margin: 0.5em 0;
+    margin: 0.52em 0;
     overflow-x: auto;
     max-width: 100%;
-    border-radius: 6px;
+    border-radius: 7px;
     border: 1px solid rgba(128, 128, 128, 0.22);
 }
 
@@ -316,179 +642,100 @@ body[q-theme="dark"] .cu-hl-type { color: #e5c07b; }
     background: rgba(128, 128, 128, 0.1);
 }
 
-.container--self .cu-md-body a.cu-md-link {
-    color: #e6f4ff;
-    text-decoration-color: rgba(255, 255, 255, 0.72);
+/* Self Bubble Overrides (Light Blue #0099ff & Dark Navy #003e66 / Simple Dark) */
+body:not([q-theme="dark"]) .container--self .cu-md-body a.cu-md-link {
+    color: #ffffff;
+    text-decoration-color: rgba(255, 255, 255, 0.8);
 }
 
-.container--self .cu-md-body code.cu-md-inline-code {
-    background: rgba(0, 0, 0, 0.22);
+body[q-theme="dark"] .container--self .cu-md-body a.cu-md-link {
+    color: #7dd3fc;
+    text-decoration-color: rgba(125, 211, 252, 0.72);
+}
+
+body:not([q-theme="dark"]) .container--self .cu-md-body code.cu-md-inline-code {
+    background: rgba(0, 0, 0, 0.18);
+    border-color: rgba(255, 255, 255, 0.2);
     color: #ffffff;
 }
 
-.container--self .cu-md-body blockquote {
-    border-left-color: rgba(255, 255, 255, 0.65);
-    background: rgba(0, 0, 0, 0.14);
+body:not([q-theme="dark"]) .container--self .cu-md-body blockquote {
+    border-left-color: rgba(255, 255, 255, 0.78);
+    background: rgba(0, 0, 0, 0.13);
 }
 
-.container--self .cu-md-body hr,
-.container--self .cu-md-body h1,
-.container--self .cu-md-body h2 {
-    border-color: rgba(255, 255, 255, 0.28);
+body:not([q-theme="dark"]) .container--self .cu-md-body hr,
+body:not([q-theme="dark"]) .container--self .cu-md-body h1,
+body:not([q-theme="dark"]) .container--self .cu-md-body h2,
+body:not([q-theme="dark"]) .container--self .cu-md-footer {
+    border-color: rgba(255, 255, 255, 0.26);
 }
 
-.container--self .cu-md-code-block {
-    background: rgba(15, 23, 42, 0.45);
-    border-color: rgba(255, 255, 255, 0.18);
-    color: #f1f5f9;
+body:not([q-theme="dark"]) .container--self .cu-md-footer .cu-md-action-btn:hover {
+    background: rgba(255, 255, 255, 0.18);
 }
 
-.container--self .cu-md-code-header {
-    background: rgba(0, 0, 0, 0.22);
-    border-bottom-color: rgba(255, 255, 255, 0.14);
+body:not([q-theme="dark"]) .container--self .cu-md-table-wrap,
+body:not([q-theme="dark"]) .container--self .cu-md-body th,
+body:not([q-theme="dark"]) .container--self .cu-md-body td {
+    border-color: rgba(255, 255, 255, 0.24);
 }
 
-.container--self .cu-hl-kw { color: #e9b5ff; }
-.container--self .cu-hl-str { color: #a7f3d0; }
-.container--self .cu-hl-num { color: #fde68a; }
-.container--self .cu-hl-cmt { color: #cbd5e1; }
-.container--self .cu-hl-type { color: #fed7aa; }
-
-.container--self .cu-md-table-wrap,
-.container--self .cu-md-body th,
-.container--self .cu-md-body td {
-    border-color: rgba(255, 255, 255, 0.22);
-}
-
-.container--self .cu-md-body thead th {
-    background: rgba(0, 0, 0, 0.18);
+body:not([q-theme="dark"]) .container--self .cu-md-body thead th {
+    background: rgba(0, 0, 0, 0.15);
 }
 `;
 
-const KEYWORDS = new Set([
-    "async",
-    "await",
-    "break",
-    "case",
-    "catch",
-    "class",
-    "const",
-    "continue",
-    "def",
-    "default",
-    "delete",
-    "do",
-    "elif",
-    "else",
-    "enum",
-    "export",
-    "extends",
-    "false",
-    "finally",
-    "fn",
-    "for",
-    "from",
-    "func",
-    "function",
-    "if",
-    "impl",
-    "import",
-    "in",
-    "interface",
-    "let",
-    "match",
-    "mut",
-    "namespace",
-    "new",
-    "None",
-    "null",
-    "package",
-    "private",
-    "protected",
-    "pub",
-    "public",
-    "readonly",
-    "return",
-    "SELECT",
-    "FROM",
-    "WHERE",
-    "JOIN",
-    "INSERT",
-    "UPDATE",
-    "DELETE",
-    "self",
-    "static",
-    "struct",
-    "super",
-    "switch",
-    "this",
-    "throw",
-    "true",
-    "True",
-    "False",
-    "try",
-    "type",
-    "typeof",
-    "undefined",
-    "use",
-    "var",
-    "void",
-    "while",
-    "yield",
-]);
+function createIcon(kind: "copy" | "check" | "raw" | "preview"): SVGSVGElement {
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("fill", "none");
+    svg.setAttribute("stroke", "currentColor");
+    svg.setAttribute("stroke-width", kind === "check"
+        ? "1.8"
+        : "1.5");
+    svg.setAttribute("stroke-linecap", "round");
+    svg.setAttribute("stroke-linejoin", "round");
+    svg.setAttribute("aria-hidden", "true");
 
-const HIGHLIGHT_TOKEN_RE
-    = /(\/\/[^\n]*|\/\*[\s\S]*?\*\/|#[^\n]*)|("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\b(\d+(?:\.\d+)?(?:e[+-]?\d+)?|0x[0-9a-fA-F]+)\b|\b([A-Za-z_]\w*)\b/g;
+    const addPath = (d: string): void => {
+        const path = document.createElementNS(SVG_NS, "path");
+        path.setAttribute("d", d);
+        svg.append(path);
+    };
 
-function highlightCodeToFragment(code: string): DocumentFragment {
-    const frag = document.createDocumentFragment();
-    let lastIndex = 0;
-    HIGHLIGHT_TOKEN_RE.lastIndex = 0;
-
-    let match = HIGHLIGHT_TOKEN_RE.exec(code);
-    while (match !== null) {
-        if (match.index > lastIndex) {
-            frag.append(document.createTextNode(code.slice(lastIndex, match.index)));
-        }
-
-        const full = match[0];
-        let cls: string | null = null;
-        if (match[1]) {
-            cls = "cu-hl-cmt";
-        }
-        else if (match[2]) {
-            cls = "cu-hl-str";
-        }
-        else if (match[3]) {
-            cls = "cu-hl-num";
-        }
-        else if (match[4]) {
-            if (KEYWORDS.has(match[4])) {
-                cls = "cu-hl-kw";
-            }
-            else if (/^[A-Z]\w*$/.test(match[4])) {
-                cls = "cu-hl-type";
-            }
-        }
-
-        if (cls) {
-            const span = document.createElement("span");
-            span.className = cls;
-            span.textContent = full;
-            frag.append(span);
-        }
-        else {
-            frag.append(document.createTextNode(full));
-        }
-
-        lastIndex = HIGHLIGHT_TOKEN_RE.lastIndex;
-        match = HIGHLIGHT_TOKEN_RE.exec(code);
+    if (kind === "copy") {
+        const rect = document.createElementNS(SVG_NS, "rect");
+        rect.setAttribute("x", "5.5");
+        rect.setAttribute("y", "5.5");
+        rect.setAttribute("width", "8");
+        rect.setAttribute("height", "8");
+        rect.setAttribute("rx", "1.5");
+        svg.append(rect);
+        addPath("M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5");
+    }
+    else if (kind === "check") {
+        addPath("M3 8.5l3.2 3.2L13 4.8");
+    }
+    else if (kind === "raw") {
+        addPath("M5.2 4.5L1.8 8l3.4 3.5");
+        addPath("M10.8 4.5L14.2 8l-3.4 3.5");
+    }
+    else {
+        addPath("M2 3.5h12M2 8h8.5M2 12.5h10.5");
     }
 
-    if (lastIndex < code.length) {
-        frag.append(document.createTextNode(code.slice(lastIndex)));
-    }
-    return frag;
+    return svg;
+}
+
+function setButtonContent(
+    btn: HTMLButtonElement,
+    icon: "copy" | "check" | "raw" | "preview",
+    label: string,
+): void {
+    const textSpan = document.createElement("span");
+    textSpan.textContent = label;
+    btn.replaceChildren(createIcon(icon), textSpan);
 }
 
 export function hasMarkdownSyntax(raw: string, mode: MarkdownMode, enableTables: boolean): boolean {
@@ -554,12 +801,7 @@ function extractRawText(textEl: HTMLElement): string {
             const el = child as HTMLElement;
             if (el.classList.contains("link-info"))
                 continue;
-            if (el.classList.contains("text-normal") || el.classList.contains("text-link") || el.classList.contains("text-element--at")) {
-                out += el.textContent ?? "";
-            }
-            else {
-                out += el.textContent ?? "";
-            }
+            out += el.textContent ?? "";
         }
     }
     return out.replaceAll(/[\u2009\u200A]/g, "");
@@ -583,18 +825,66 @@ function isMixedMessage(textEl: HTMLElement): boolean {
     return false;
 }
 
+function canUseFlushCodeCard(textEl: HTMLElement): boolean {
+    const container = textEl.closest<HTMLElement>(".msg-content-container");
+    if (
+        !container
+        || !container.classList.contains("mix-message__container")
+        || container.classList.contains("container--personalization")
+        || container.closest(".record-all-msg")
+    ) {
+        return false;
+    }
+
+    const parent = textEl.parentElement;
+    if (!parent)
+        return false;
+
+    for (const sibling of Array.from(parent.children)) {
+        if (sibling === textEl || sibling.classList.contains(HOST_CLASS))
+            continue;
+        return false;
+    }
+    return true;
+}
+
+function detectBlockStructure(bodyEl: HTMLElement): boolean {
+    if (bodyEl.children.length > 1)
+        return true;
+    const only = bodyEl.firstElementChild;
+    if (!only)
+        return false;
+    if (
+        BLOCK_STRUCTURE_TAGS.has(only.tagName.toUpperCase())
+        || only.classList.contains("cu-md-code-block")
+        || only.classList.contains("cu-md-table-wrap")
+    ) {
+        return true;
+    }
+    return Boolean(only.querySelector("br, .cu-md-code-block, .cu-md-table-wrap"));
+}
+
 function sanitizeAndBuildDom(
     html: string,
     cfg: MarkdownConfig,
-): DocumentFragment {
+    onToggleRaw: () => void,
+): { fragment: DocumentFragment; isSingleCode: boolean } {
     const parser = new DOMParser();
     const doc = parser.parseFromString(`<div>${html}</div>`, "text/html");
     const root = doc.body.firstElementChild;
     const output = document.createDocumentFragment();
-    if (!root)
-        return output;
+    if (!root) {
+        return { fragment: output, isSingleCode: false };
+    }
 
-    const cleanNode = (node: Node): Node | null => {
+    const topElements = Array.from(root.children);
+    const isSinglePreRoot = topElements.length === 1
+        && topElements[0].tagName.toUpperCase() === "PRE"
+        && Array.from(root.childNodes).every(
+            n => n.nodeType === Node.ELEMENT_NODE || !(n.textContent ?? "").trim(),
+        );
+
+    const cleanNode = (node: Node, isTopSinglePre: boolean): Node | null => {
         if (node.nodeType === Node.TEXT_NODE) {
             return document.createTextNode(node.textContent ?? "");
         }
@@ -612,7 +902,7 @@ function sanitizeAndBuildDom(
         if (!ALLOWED_TAGS.has(tag)) {
             const frag = document.createDocumentFragment();
             for (const child of Array.from(el.childNodes)) {
-                const cleaned = cleanNode(child);
+                const cleaned = cleanNode(child, false);
                 if (cleaned)
                     frag.append(cleaned);
             }
@@ -621,53 +911,74 @@ function sanitizeAndBuildDom(
 
         if (tag === "PRE") {
             const codeEl = el.querySelector("code");
-            const rawCode = (codeEl ? codeEl.textContent : el.textContent) ?? "";
+            const rawCode = ((codeEl ? codeEl.textContent : el.textContent) ?? "").replace(/\n$/, "");
             const langMatch = codeEl
-                ? /language-([\w+-]+)/.exec(codeEl.className)
+                ? /language-([\w+#.-]+)/.exec(codeEl.className)
                 : null;
-            const lang = langMatch ? langMatch[1] : "";
+            const rawLang = langMatch ? langMatch[1] : "";
+
+            const highlighted = highlightCode(rawCode, rawLang, cfg.enableSyntaxHighlight);
 
             const wrapper = document.createElement("div");
             wrapper.className = "cu-md-code-block cu-cjk-skip";
 
-            if (lang || cfg.showCodeCopyButton) {
-                const header = document.createElement("div");
-                header.className = "cu-md-code-header";
+            const header = document.createElement("div");
+            header.className = "cu-md-code-header";
 
-                const langLabel = document.createElement("span");
-                langLabel.className = "cu-md-code-lang";
-                langLabel.textContent = lang || "text";
-                header.append(langLabel);
+            const langLabel = document.createElement("span");
+            langLabel.className = "cu-md-code-lang";
+            langLabel.textContent = highlighted.displayLanguage;
+            header.append(langLabel);
 
-                if (cfg.showCodeCopyButton) {
-                    const copyBtn = document.createElement("button");
-                    copyBtn.type = "button";
-                    copyBtn.className = "cu-md-copy-btn";
-                    copyBtn.textContent = "复制";
-                    copyBtn.addEventListener("click", ev => {
-                        ev.stopPropagation();
-                        void navigator.clipboard?.writeText(rawCode).then(() => {
-                            copyBtn.textContent = "已复制 ✓";
-                            ui.toast("代码已复制", "success", 1600);
-                            window.setTimeout(() => {
-                                copyBtn.textContent = "复制";
-                            }, 1400);
-                        });
-                    });
-                    header.append(copyBtn);
-                }
+            const actions = document.createElement("div");
+            actions.className = "cu-md-code-actions";
 
-                wrapper.append(header);
+            if (isTopSinglePre && cfg.showToggleButton) {
+                const rawBtn = document.createElement("button");
+                rawBtn.type = "button";
+                rawBtn.className = "cu-md-action-btn";
+                rawBtn.title = "查看 Markdown 原文";
+                setButtonContent(rawBtn, "raw", "原文");
+                rawBtn.addEventListener("click", ev => {
+                    ev.stopPropagation();
+                    onToggleRaw();
+                });
+                actions.append(rawBtn);
             }
+
+            if (cfg.showCodeCopyButton) {
+                const copyBtn = document.createElement("button");
+                copyBtn.type = "button";
+                copyBtn.className = "cu-md-action-btn";
+                copyBtn.title = "复制代码";
+                setButtonContent(copyBtn, "copy", "复制");
+                let resetTimer = 0;
+                copyBtn.addEventListener("click", ev => {
+                    ev.stopPropagation();
+                    void navigator.clipboard?.writeText(rawCode).then(() => {
+                        if (resetTimer)
+                            window.clearTimeout(resetTimer);
+                        copyBtn.classList.add("is-copied");
+                        setButtonContent(copyBtn, "check", "已复制");
+                        ui.toast("代码已复制", "success", 1500);
+                        resetTimer = window.setTimeout(() => {
+                            resetTimer = 0;
+                            copyBtn.classList.remove("is-copied");
+                            setButtonContent(copyBtn, "copy", "复制");
+                        }, 1500);
+                    });
+                });
+                actions.append(copyBtn);
+            }
+
+            if (actions.childElementCount > 0) {
+                header.append(actions);
+            }
+            wrapper.append(header);
 
             const pre = document.createElement("pre");
             const code = document.createElement("code");
-            if (cfg.enableSyntaxHighlight) {
-                code.append(highlightCodeToFragment(rawCode));
-            }
-            else {
-                code.textContent = rawCode;
-            }
+            code.append(highlighted.fragment);
             pre.append(code);
             wrapper.append(pre);
             return wrapper;
@@ -681,7 +992,7 @@ function sanitizeAndBuildDom(
             wrap.className = "cu-md-table-wrap";
             const table = document.createElement("table");
             for (const child of Array.from(el.childNodes)) {
-                const cleaned = cleanNode(child);
+                const cleaned = cleanNode(child, false);
                 if (cleaned)
                     table.append(cleaned);
             }
@@ -733,7 +1044,7 @@ function sanitizeAndBuildDom(
                 }
             });
             for (const child of Array.from(el.childNodes)) {
-                const cleaned = cleanNode(child);
+                const cleaned = cleanNode(child, false);
                 if (cleaned)
                     a.append(cleaned);
             }
@@ -745,7 +1056,7 @@ function sanitizeAndBuildDom(
             outEl.className = "cu-md-inline-code cu-cjk-skip";
         }
         for (const child of Array.from(el.childNodes)) {
-            const cleaned = cleanNode(child);
+            const cleaned = cleanNode(child, false);
             if (cleaned)
                 outEl.append(cleaned);
         }
@@ -753,11 +1064,15 @@ function sanitizeAndBuildDom(
     };
 
     for (const child of Array.from(root.childNodes)) {
-        const cleaned = cleanNode(child);
+        const isTargetPre = isSinglePreRoot && child === topElements[0];
+        const cleaned = cleanNode(child, isTargetPre);
         if (cleaned)
             output.append(cleaned);
     }
-    return output;
+    return {
+        fragment: output,
+        isSingleCode: isSinglePreRoot,
+    };
 }
 
 export class MarkdownRenderFeature implements RendererFeature {
@@ -934,6 +1249,10 @@ export class MarkdownRenderFeature implements RendererFeature {
             if (!existing.hostEl.isConnected) {
                 textEl.insertAdjacentElement("afterend", existing.hostEl);
             }
+            existing.hostEl.classList.toggle(
+                "cu-md-flush-code",
+                existing.isSingleCode && canUseFlushCodeCard(textEl),
+            );
             return;
         }
 
@@ -975,6 +1294,14 @@ export class MarkdownRenderFeature implements RendererFeature {
         this.rendered.delete(textEl);
     }
 
+    private toggleEntryRawMode(textEl: HTMLElement): void {
+        const cur = this.rendered.get(textEl);
+        if (!cur)
+            return;
+        cur.showRaw = !cur.showRaw;
+        this.applyViewMode(textEl, cur);
+    }
+
     private renderElement(
         textEl: HTMLElement,
         rawText: string,
@@ -1011,47 +1338,55 @@ export class MarkdownRenderFeature implements RendererFeature {
 
             const bodyEl = document.createElement("div");
             bodyEl.className = "cu-md-body";
-            hostEl.append(bodyEl);
+
+            const footerEl = document.createElement("div");
+            footerEl.className = "cu-md-footer cu-cjk-skip";
+
+            const footerLabelEl = document.createElement("span");
+            footerLabelEl.className = "cu-md-footer-label";
+            footerLabelEl.textContent = "Markdown 原文";
+
+            const footerToggleBtn = document.createElement("button");
+            footerToggleBtn.type = "button";
+            footerToggleBtn.className = "cu-md-action-btn";
+            footerToggleBtn.addEventListener("click", ev => {
+                ev.stopPropagation();
+                this.toggleEntryRawMode(textEl);
+            });
+
+            footerEl.append(footerLabelEl, footerToggleBtn);
+            hostEl.append(bodyEl, footerEl);
 
             entry = {
                 rawText,
                 configSig,
                 showRaw: preserveShowRaw,
+                isSingleCode: false,
+                hasBlockStructure: false,
                 hostEl,
                 bodyEl,
+                footerEl,
+                footerLabelEl,
+                footerToggleBtn,
             };
             this.rendered.set(textEl, entry);
             textEl.insertAdjacentElement("afterend", hostEl);
         }
 
+        const built = sanitizeAndBuildDom(html, this.config, () => {
+            this.toggleEntryRawMode(textEl);
+        });
+
         entry.rawText = rawText;
         entry.configSig = configSig;
         entry.showRaw = preserveShowRaw;
-
-        entry.bodyEl.replaceChildren(sanitizeAndBuildDom(html, this.config));
-
-        if (this.config.showToggleButton) {
-            if (!entry.toggleBtn) {
-                const btn = document.createElement("button");
-                btn.type = "button";
-                btn.className = "cu-md-toggle cu-cjk-skip";
-                btn.addEventListener("click", ev => {
-                    ev.stopPropagation();
-                    const cur = this.rendered.get(textEl);
-                    if (!cur)
-                        return;
-                    cur.showRaw = !cur.showRaw;
-                    this.applyViewMode(textEl, cur);
-                });
-                entry.hostEl.prepend(btn);
-                entry.toggleBtn = btn;
-            }
-        }
-        else if (entry.toggleBtn) {
-            entry.toggleBtn.remove();
-            entry.toggleBtn = undefined;
-            entry.showRaw = false;
-        }
+        entry.isSingleCode = built.isSingleCode;
+        entry.bodyEl.replaceChildren(built.fragment);
+        entry.hasBlockStructure = detectBlockStructure(entry.bodyEl);
+        entry.hostEl.classList.toggle(
+            "cu-md-flush-code",
+            entry.isSingleCode && canUseFlushCodeCard(textEl),
+        );
 
         this.applyViewMode(textEl, entry);
     }
@@ -1061,15 +1396,28 @@ export class MarkdownRenderFeature implements RendererFeature {
             textEl.classList.remove(SOURCE_HIDDEN_CLASS);
             entry.bodyEl.hidden = true;
             entry.hostEl.classList.add("cu-md-showing-raw");
-            if (entry.toggleBtn)
-                entry.toggleBtn.textContent = "MD";
+
+            entry.footerEl.hidden = false;
+            entry.footerEl.classList.add("is-raw-mode");
+            entry.footerLabelEl.hidden = false;
+            entry.footerToggleBtn.title = "返回 Markdown 渲染视图";
+            setButtonContent(entry.footerToggleBtn, "preview", "渲染视图");
         }
         else {
             textEl.classList.add(SOURCE_HIDDEN_CLASS);
             entry.bodyEl.hidden = false;
             entry.hostEl.classList.remove("cu-md-showing-raw");
-            if (entry.toggleBtn)
-                entry.toggleBtn.textContent = "原文";
+
+            const showFooterToggle = this.config.showToggleButton
+                && !entry.isSingleCode
+                && entry.hasBlockStructure;
+            entry.footerEl.hidden = !showFooterToggle;
+            entry.footerEl.classList.remove("is-raw-mode");
+            entry.footerLabelEl.hidden = true;
+            if (showFooterToggle) {
+                entry.footerToggleBtn.title = "查看 Markdown 原文";
+                setButtonContent(entry.footerToggleBtn, "raw", "原文");
+            }
         }
     }
 }

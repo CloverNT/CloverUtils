@@ -104,6 +104,14 @@ function decodeReactionUnicodeEmoji(emojiId = ""): string {
     return "";
 }
 
+function toAppImgUrl(localPath: string): string {
+    if (!localPath)
+        return "";
+    if (/^(?:app|appimg|data|https?):/i.test(localPath))
+        return localPath;
+    return encodeURI(`appimg://${localPath.replaceAll("\\", "/")}`);
+}
+
 function stripLeadingSlash(name = ""): string {
     return name.replace(/^\/+/, "");
 }
@@ -112,7 +120,6 @@ function buildFallbackReactionData(
     emojiId: unknown,
     emojiType: unknown,
     store: QQFaceStoreLike | null,
-    toUrl?: (localPath: string) => string,
 ): FallbackReactionFaceData | null {
     const id = String(emojiId ?? "").trim();
     if (!id)
@@ -158,9 +165,9 @@ function buildFallbackReactionData(
         const face = store?.getQQFace?.(id) ?? store?.dataMap?.[id] ?? null;
         if (face) {
             const rawPath = face.path || face.staticPath || "";
-            const resolvedPath = rawPath && toUrl
-                ? toUrl(rawPath)
-                : rawPath || id;
+            const resolvedPath = rawPath
+                ? toAppImgUrl(rawPath)
+                : id;
             const labelName = stripLeadingSlash(face.name) || "表情";
             return {
                 id,
@@ -187,7 +194,7 @@ export class ReactionEmojisFeature implements RendererFeature {
     private hooked = false;
     private disposed = false;
 
-    private pathToUrlFn: ((localPath: string) => string) | null = null;
+    private qqFaceStore: QQFaceStoreLike | null = null;
     private readonly cleanups: Cleanup[] = [];
     private readonly blacklistSets: Array<{ set: Set<string>; snapshot: string[] }> = [];
     private readonly blacklistArrays: Array<{ arr: string[]; snapshot: string[] }> = [];
@@ -229,8 +236,7 @@ export class ReactionEmojisFeature implements RendererFeature {
                             const fallback = buildFallbackReactionData(
                                 cid,
                                 2,
-                                this.getQQFaceStore(),
-                                this.getPathToUrl(),
+                                this.qqFaceStore,
                             );
                             if (!fallback)
                                 return found;
@@ -248,7 +254,7 @@ export class ReactionEmojisFeature implements RendererFeature {
                             if (found || !this.isDisplayUnlockActive()) {
                                 return found;
                             }
-                            const store = this.getQQFaceStore();
+                            const store = this.qqFaceStore;
                             const face = store?.getQQFace?.(String(sid)) ?? store?.dataMap?.[String(sid)];
                             if (!face)
                                 return found;
@@ -284,8 +290,7 @@ export class ReactionEmojisFeature implements RendererFeature {
                         return buildFallbackReactionData(
                             emojiId,
                             emojiType,
-                            this.getQQFaceStore(),
-                            this.getPathToUrl(),
+                            this.qqFaceStore,
                         );
                     };
                 },
@@ -335,6 +340,7 @@ export class ReactionEmojisFeature implements RendererFeature {
             webpack.patchProto<unknown, [string], boolean>(
                 {
                     label: "reaction-positive-sticker",
+                    code: ["isPositiveSticker", "isEmoji"],
                     proto: ["isPositiveSticker", "isEmoji"],
                 },
                 "isPositiveSticker",
@@ -415,6 +421,7 @@ export class ReactionEmojisFeature implements RendererFeature {
                     props: ["positiveFaces", "mapperQQEmojiId"],
                 },
                 store => {
+                    this.qqFaceStore = store;
                     const ownDesc = Object.getOwnPropertyDescriptor(store, "positiveFaces");
                     const origGetter = ownDesc
                         ? (ownDesc as { get?: (this: QQFaceStoreLike) => { qqface: QQFaceItemLike[]; emoji: QQFaceItemLike[] } }).get
@@ -454,14 +461,24 @@ export class ReactionEmojisFeature implements RendererFeature {
                 | undefined;
             if (!reactionData)
                 return;
+            const rawTarget = (inst.setupState && "qqfaceData" in inst.setupState)
+                ? inst.setupState
+                : vm;
+            const desc = Object.getOwnPropertyDescriptor(rawTarget, "qqfaceData");
+            if (desc && !desc.writable && !desc.set)
+                return;
             const fallback = buildFallbackReactionData(
                 reactionData.emojiId,
                 reactionData.emojiType,
-                this.getQQFaceStore(),
-                this.getPathToUrl(),
+                this.qqFaceStore,
             );
             if (fallback) {
-                vm.qqfaceData = fallback;
+                try {
+                    vm.qqfaceData = fallback;
+                }
+                catch {
+                    // ignore readonly computed property
+                }
             }
         };
 
@@ -472,7 +489,7 @@ export class ReactionEmojisFeature implements RendererFeature {
                 },
                 {
                     created: ensureReactionItemData,
-                    beforeRender: ensureReactionItemData,
+                    mounted: ensureReactionItemData,
                 },
             ),
         );
@@ -509,31 +526,6 @@ export class ReactionEmojisFeature implements RendererFeature {
 
     private isPickerUnlockActive(): boolean {
         return !this.disposed && this.config.enabled && this.config.unlockPicker;
-    }
-
-    private getQQFaceStore(): QQFaceStoreLike | null {
-        return (
-            stores.get<QQFaceStoreLike>({
-                props: ["mapperQQEmojiId"],
-            })
-            ?? stores.get<QQFaceStoreLike>("QQFaceStore")
-            ?? null
-        );
-    }
-
-    private getPathToUrl(): ((localPath: string) => string) | undefined {
-        if (this.pathToUrlFn) {
-            return this.pathToUrlFn;
-        }
-        const found = webpack.find<(localPath: string) => string>(
-            val => typeof val === "function"
-                && val.length <= 2
-                && Function.prototype.toString.call(val).includes("appimg://"),
-        );
-        if (found) {
-            this.pathToUrlFn = found;
-        }
-        return this.pathToUrlFn ?? undefined;
     }
 
     private applyBlacklistState(): void {

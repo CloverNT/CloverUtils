@@ -59,8 +59,17 @@ export interface AntiRecallConfig {
     maxPersistCount: number;
 }
 
+export interface ChatInteractionConfig {
+    suppressReplyAt: boolean;
+    confirmWindowShake: boolean;
+    confirmGroupAdminRecall: boolean;
+    confirmGroupEssence: boolean;
+    pokeAvatarSpring: boolean;
+}
+
 export interface CloverUtilsConfig {
     antiRecall: AntiRecallConfig;
+    chatInteraction: ChatInteractionConfig;
     hiddenEmojis: HiddenEmojisConfig;
     reactionEmojis: ReactionEmojisConfig;
     markdown: MarkdownConfig;
@@ -79,6 +88,13 @@ export const DEFAULT_CONFIG: CloverUtilsConfig = {
         interceptPrivate: true,
         retainSelfRecall: false,
         maxPersistCount: 500,
+    },
+    chatInteraction: {
+        suppressReplyAt: true,
+        confirmWindowShake: true,
+        confirmGroupAdminRecall: true,
+        confirmGroupEssence: true,
+        pokeAvatarSpring: true,
     },
     hiddenEmojis: {
         enabled: true,
@@ -161,6 +177,9 @@ export function normalizeConfig(
     const ar = (src.antiRecall && typeof src.antiRecall === "object"
         ? src.antiRecall
         : {}) as Record<string, unknown>;
+    const ci = (src.chatInteraction && typeof src.chatInteraction === "object"
+        ? src.chatInteraction
+        : {}) as Record<string, unknown>;
     const he = (src.hiddenEmojis && typeof src.hiddenEmojis === "object"
         ? src.hiddenEmojis
         : {}) as Record<string, unknown>;
@@ -184,6 +203,13 @@ export function normalizeConfig(
             interceptPrivate: asBool(ar.interceptPrivate, base.antiRecall.interceptPrivate),
             retainSelfRecall: asBool(ar.retainSelfRecall, base.antiRecall.retainSelfRecall),
             maxPersistCount: clampNumber(ar.maxPersistCount, 50, 5000, base.antiRecall.maxPersistCount),
+        },
+        chatInteraction: {
+            suppressReplyAt: asBool(ci.suppressReplyAt, base.chatInteraction.suppressReplyAt),
+            confirmWindowShake: asBool(ci.confirmWindowShake, base.chatInteraction.confirmWindowShake),
+            confirmGroupAdminRecall: asBool(ci.confirmGroupAdminRecall, base.chatInteraction.confirmGroupAdminRecall),
+            confirmGroupEssence: asBool(ci.confirmGroupEssence, base.chatInteraction.confirmGroupEssence),
+            pokeAvatarSpring: asBool(ci.pokeAvatarSpring, base.chatInteraction.pokeAvatarSpring),
         },
         hiddenEmojis: {
             enabled: asBool(he.enabled, base.hiddenEmojis.enabled),

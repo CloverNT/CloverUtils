@@ -1,10 +1,4 @@
 #!/usr/bin/env python3
-"""
-Verify CloverUtils cross-platform wrapper.node signatures against multi-version QQNT binaries.
-
-Usage:
-    python scripts/verify_signatures.py "E:\QQNT"
-"""
 
 from __future__ import annotations
 
@@ -112,7 +106,7 @@ def main() -> int:
                 total_fail += 1
             print(name.ljust(32) + "".join(str(c).rjust(8) for c in counts) + ("  OK" if ok else "  FAIL"))
 
-    print(f"\nVerification finished: {'0 failures (ALL 100% UNIQUE)' if total_fail == 0 else f'{total_fail} failure(s)'}")
+    print(f"\nVerification finished: {'0 failures' if total_fail == 0 else f'{total_fail} failure(s)'}")
     return 1 if total_fail else 0
 
 

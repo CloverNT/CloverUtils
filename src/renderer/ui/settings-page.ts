@@ -75,6 +75,7 @@ export function registerCloverUtilsSettingsPage(): () => void {
 
             function renderContent(): void {
                 const ar = cfg.antiRecall;
+                const ci = cfg.chatInteraction;
                 const he = cfg.hiddenEmojis;
                 const re = cfg.reactionEmojis;
                 const md = cfg.markdown;
@@ -205,6 +206,53 @@ export function registerCloverUtilsSettingsPage(): () => void {
                     },
                 );
                 nodes.push(antiRecallGroup);
+
+                const chatInteractionGroup = createGroup(
+                    "聊天交互",
+                    [
+                        createToggleRow(
+                            "引用消息不自动 @",
+                            "群聊与频道引用他人消息时仅插入引用块，不自动在输入框内附带 @ 对方",
+                            ci.suppressReplyAt,
+                            v => void applyPatch({
+                                chatInteraction: { suppressReplyAt: v },
+                            }),
+                        ),
+                        createToggleRow(
+                            "私聊窗口抖动二次确认",
+                            "私聊点击窗口抖动按钮时先提示确认，短时间内再次点击才真正发送",
+                            ci.confirmWindowShake,
+                            v => void applyPatch({
+                                chatInteraction: { confirmWindowShake: v },
+                            }),
+                        ),
+                        createToggleRow(
+                            "群管理撤回二次确认",
+                            "身为群主或管理员在群内撤回消息时弹窗确认，避免误触撤回",
+                            ci.confirmGroupAdminRecall,
+                            v => void applyPatch({
+                                chatInteraction: { confirmGroupAdminRecall: v },
+                            }),
+                        ),
+                        createToggleRow(
+                            "设置群精华二次确认",
+                            "身为群主或管理员将群消息设为精华前弹窗确认",
+                            ci.confirmGroupEssence,
+                            v => void applyPatch({
+                                chatInteraction: { confirmGroupEssence: v },
+                            }),
+                        ),
+                        createToggleRow(
+                            "戳一戳头像回弹动画",
+                            "触发或收到戳一戳时，对应头像以底部中心为支点产生弹簧摆动效果",
+                            ci.pokeAvatarSpring,
+                            v => void applyPatch({
+                                chatInteraction: { pokeAvatarSpring: v },
+                            }),
+                        ),
+                    ],
+                );
+                nodes.push(chatInteractionGroup);
 
                 const reloadBtn = createNativeButton(
                     "重载聊天窗口",
@@ -381,7 +429,7 @@ export function registerCloverUtilsSettingsPage(): () => void {
                         ),
                         createToggleRow(
                             "显示原文切换按钮",
-                            "鼠标悬停在已渲染消息上时，右上角显示原文与渲染视图切换按钮",
+                            "在代码块顶部栏或块级排版底部显示原文与渲染视图切换按钮",
                             md.showToggleButton,
                             v => void applyPatch({
                                 markdown: { showToggleButton: v },
@@ -390,7 +438,7 @@ export function registerCloverUtilsSettingsPage(): () => void {
                         ),
                         createToggleRow(
                             "显示代码复制按钮",
-                            "在代码块顶部显示语言名称与复制按钮",
+                            "在代码块顶部栏显示复制按钮",
                             md.showCodeCopyButton,
                             v => void applyPatch({
                                 markdown: { showCodeCopyButton: v },
@@ -399,7 +447,7 @@ export function registerCloverUtilsSettingsPage(): () => void {
                         ),
                         createToggleRow(
                             "代码语法高亮",
-                            "为代码块中的关键字、字符串、数字与注释提供语法高亮",
+                            "基于 highlight.js 为主流编程语言代码块提供语法高亮",
                             md.enableSyntaxHighlight,
                             v => void applyPatch({
                                 markdown: { enableSyntaxHighlight: v },

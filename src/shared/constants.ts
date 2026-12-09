@@ -25,6 +25,7 @@ export const CORE_BRIDGE_STREAM = {
 export const BRIDGE_STREAM = {
     CONFIG_CHANGED: "config-changed",
     ANTI_RECALL_EVENT: "anti-recall-event",
+    POKE_EVENT: "poke-event",
 } as const;
 
 export interface CoreAntiRecallOptions {
@@ -73,6 +74,14 @@ export interface RecallNotice {
 export interface AntiRecallStreamEvent {
     type: "recalled";
     notice: RecallNotice;
+}
+
+export interface PokeStreamEvent {
+    isGroup: boolean;
+    groupId?: string;
+    senderUin: string;
+    targetUin: string;
+    timestamp: number;
 }
 
 export interface PluginStatus {
