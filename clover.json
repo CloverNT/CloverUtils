@@ -1,0 +1,36 @@
+{
+    "author": "CloverUtils",
+    "description": "为 QQNT 提供增强体验的实用工具集",
+    "name": "CloverUtils",
+    "type": "mixed",
+    "version": "0.1.0",
+    "plugins": [
+        {
+            "id": "core",
+            "type": "native",
+            "platform": "windows",
+            "environments": [
+                "desktop",
+                "headless"
+            ],
+            "entry": "bin/CloverUtilsCore.dll"
+        },
+        {
+            "id": "core-linux",
+            "type": "native",
+            "platform": "linux",
+            "environments": [
+                "desktop",
+                "headless"
+            ],
+            "entry": "bin/CloverUtilsCore.so"
+        },
+        {
+            "id": "ui",
+            "type": "js",
+            "format": "esm",
+            "entry": "main.js",
+            "rendererEntry": "renderer.js"
+        }
+    ]
+}

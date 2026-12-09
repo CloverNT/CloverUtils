@@ -1,0 +1,11 @@
+node_modules/
+dist/
+build/
+build-*/
+cmake-build-*/
+
+.clice/
+.github/modernize/
+.idea/
+.vscode/
+package-lock.json

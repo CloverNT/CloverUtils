@@ -1,0 +1,15 @@
+{
+    "compilerOptions": {
+        "target": "ES2024",
+        "lib": ["ES2024", "DOM"],
+        "module": "ESNext",
+        "moduleResolution": "Bundler",
+        "types": ["node", "@clovernt/sdk"],
+        "strict": true,
+        "noEmit": true,
+        "isolatedModules": true,
+        "verbatimModuleSyntax": true,
+        "skipLibCheck": true
+    },
+    "include": ["src", "tsup.config.ts"]
+}

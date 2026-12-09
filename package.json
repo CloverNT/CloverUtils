@@ -1,0 +1,27 @@
+{
+    "name": "clover-utils",
+    "type": "module",
+    "version": "0.1.0",
+    "private": true,
+    "description": "为 QQNT 提供增强体验的实用工具集",
+    "scripts": {
+        "build": "tsup",
+        "build:native": "cmake --build build --config Release",
+        "dev": "tsup --watch",
+        "lint": "eslint .",
+        "lint:fix": "eslint . --fix",
+        "typecheck": "tsc --noEmit",
+        "verify:sigs": "python scripts/verify_signatures.py"
+    },
+    "devDependencies": {
+        "@antfu/eslint-config": "^10.0.0",
+        "@clovernt/sdk": "github:CloverNT/clovernt-sdk#dev",
+        "@types/node": "^22.20.7",
+        "electron": "^37.10.3",
+        "eslint": "^10.16.0",
+        "eslint-plugin-format": "^2.0.1",
+        "marked": "^18.4.1",
+        "tsup": "^9.0.0",
+        "typescript": "^6.0.3"
+    }
+}

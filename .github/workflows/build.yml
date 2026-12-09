@@ -1,0 +1,209 @@
+name: CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+env:
+  LLVM_RELEASE: 22.1.8
+  LLVM_VERSION: "22"
+
+jobs:
+  js:
+    name: Lint & Build JS
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Lint
+        run: pnpm run lint
+
+      - name: Typecheck
+        run: pnpm run typecheck
+
+      - name: Bundle JS units
+        run: pnpm run build
+
+      - name: Upload JS bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: CloverUtils-js-bundle
+          path: dist/CloverUtils/
+          if-no-files-found: error
+
+  build:
+    name: Build (${{ matrix.target.label }})
+    needs: js
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - os: windows
+            arch: x64
+            runner: windows-latest
+            label: Windows x64
+            slot: windows-x64
+          - os: windows
+            arch: arm64
+            runner: windows-11-arm
+            label: Windows ARM64
+            slot: windows-arm64
+          - os: linux
+            arch: x64
+            runner: ubuntu-latest
+            label: Linux x64
+            slot: linux-x64
+          - os: linux
+            arch: arm64
+            runner: ubuntu-24.04-arm
+            label: Linux ARM64
+            slot: linux-arm64
+    runs-on: ${{ matrix.target.runner }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Download JS bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: CloverUtils-js-bundle
+          path: dist/CloverUtils
+
+      - uses: lukka/get-cmake@latest
+
+      - name: Set up MSVC (Windows)
+        if: matrix.target.os == 'windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: ${{ matrix.target.arch == 'arm64' && 'arm64' || 'x64' }}
+
+      - name: Install LLVM (Windows)
+        if: matrix.target.os == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arch = if ('${{ matrix.target.arch }}' -eq 'arm64') { 'woa64' } else { 'win64' }
+          $url  = "https://github.com/llvm/llvm-project/releases/download/llvmorg-${{ env.LLVM_RELEASE }}/LLVM-${{ env.LLVM_RELEASE }}-$arch.exe"
+          Write-Host "Downloading LLVM from $url"
+          Invoke-WebRequest -Uri $url -OutFile "$env:TEMP\llvm-installer.exe"
+          Start-Process -Wait "$env:TEMP\llvm-installer.exe" -ArgumentList '/S'
+          'C:\Program Files\LLVM\bin' | Out-File -FilePath $env:GITHUB_PATH -Append -Encoding utf8
+
+      - name: Install LLVM + Ninja (Linux)
+        if: matrix.target.os == 'linux'
+        run: |
+          wget -qO /tmp/llvm.sh https://apt.llvm.org/llvm.sh
+          chmod +x /tmp/llvm.sh
+          sudo /tmp/llvm.sh ${{ env.LLVM_VERSION }}
+          sudo apt-get install -y ninja-build binutils
+
+      - name: Configure Native Core (Windows)
+        if: matrix.target.os == 'windows'
+        run: >-
+          cmake -S . -B build -G Ninja
+          -D CMAKE_BUILD_TYPE=Release
+          -D CMAKE_C_COMPILER=clang-cl
+          -D CMAKE_CXX_COMPILER=clang-cl
+          -D QQNT_SDK_GITHUB_TOKEN=${{ github.token }}
+
+      - name: Configure Native Core (Linux)
+        if: matrix.target.os == 'linux'
+        run: >-
+          cmake -S . -B build -G Ninja
+          -D CMAKE_BUILD_TYPE=Release
+          -D CMAKE_C_COMPILER=clang-${{ env.LLVM_VERSION }}
+          -D CMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
+          -D QQNT_SDK_GITHUB_TOKEN=${{ github.token }}
+
+      - name: Build Native Core
+        run: cmake --build build
+
+      - name: Verify Native Core (Windows)
+        if: matrix.target.os == 'windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dll = 'dist/CloverUtils/bin/CloverUtilsCore.dll'
+          if (-not (Test-Path $dll)) {
+            throw "Missing built binary: $dll"
+          }
+          $exports = & llvm-readobj --coff-exports $dll | Out-String
+          if ($exports -notmatch 'Name:\s*clovernt_plugin_load') {
+            throw "clovernt_plugin_load export not found in $dll"
+          }
+
+      - name: Strip & Verify Native Core (Linux)
+        if: matrix.target.os == 'linux'
+        run: |
+          set -euo pipefail
+          so="dist/CloverUtils/bin/CloverUtilsCore.so"
+          test -f "$so"
+          strip --strip-unneeded "$so"
+          nm -D --defined-only "$so" | grep -q "clovernt_plugin_load"
+
+      - name: Upload Plugin Package
+        uses: actions/upload-artifact@v4
+        with:
+          name: CloverUtils-${{ matrix.target.slot }}
+          path: dist/
+          if-no-files-found: error
+
+  release:
+    name: Release
+    needs: build
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Download platform artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: CloverUtils-*
+          path: artifacts
+
+      - name: Package & publish release
+        run: |
+          set -euo pipefail
+          rm -rf artifacts/CloverUtils-js-bundle
+          out_dir="$(pwd)/release"
+          mkdir -p "$out_dir"
+          for dir in artifacts/CloverUtils-*/; do
+            name="$(basename "$dir")"
+            (cd "$dir" && zip -r "${out_dir}/${name}.zip" CloverUtils)
+          done
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/*.zip --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/*.zip --generate-notes
+          fi
