@@ -2,79 +2,298 @@ import type { CloverStyleHandle } from "clover:renderer";
 import { dom } from "clover:renderer";
 
 const DIALOG_STYLE_ID = "cloverutils-confirm-dialog-styles";
+const MIN_CONFIRM_ARM_MS = 80;
+
+const CLOSE_ICON_SVG = "<svg viewBox=\"0 0 16 16\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M4.2 4.2L11.8 11.8M11.8 4.2L4.2 11.8\" stroke=\"currentColor\" stroke-width=\"1.2\" stroke-linecap=\"round\"/></svg>";
+
+const DANGER_ICON_SVG = "<svg viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><circle cx=\"10\" cy=\"10\" r=\"8\" fill=\"currentColor\" fill-opacity=\"0.12\"/><circle cx=\"10\" cy=\"10\" r=\"7.4\" stroke=\"currentColor\" stroke-width=\"1.2\"/><path d=\"M10 6.2V10.6\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"/><circle cx=\"10\" cy=\"13.5\" r=\"0.9\" fill=\"currentColor\"/></svg>";
+
+const INFO_ICON_SVG = "<svg viewBox=\"0 0 20 20\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><circle cx=\"10\" cy=\"10\" r=\"8\" fill=\"currentColor\" fill-opacity=\"0.12\"/><circle cx=\"10\" cy=\"10\" r=\"7.4\" stroke=\"currentColor\" stroke-width=\"1.2\"/><path d=\"M10 9.1V13.6\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\"/><circle cx=\"10\" cy=\"6.5\" r=\"0.9\" fill=\"currentColor\"/></svg>";
+
+const PLAY_ICON_SVG = "<svg viewBox=\"0 0 16 16\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><path d=\"M5.6 3.9C5.6 3.45 6.08 3.17 6.47 3.4L12.15 6.8C12.53 7.03 12.53 7.57 12.15 7.8L6.47 11.2C6.08 11.43 5.6 11.15 5.6 10.7V3.9Z\" fill=\"currentColor\"/></svg>";
 
 const DIALOG_CSS = `
 .cu-confirm-backdrop {
     position: fixed;
     inset: 0;
-    z-index: 99999;
+    z-index: 999999;
     display: flex;
     align-items: center;
     justify-content: center;
-    background: rgba(0, 0, 0, 0.42);
-    animation: cu-confirm-fade-in 0.12s ease-out;
+    padding: 16px;
+    background: var(--overlay_mask_standard, rgba(0, 0, 0, 0.5));
+    animation: cu-confirm-fade-in 0.14s ease-out;
     user-select: none;
+    box-sizing: border-box;
 }
 
 .cu-confirm-card {
-    width: min(360px, calc(100vw - 32px));
-    padding: 18px 20px 16px;
-    border-radius: 12px;
+    position: relative;
+    width: min(368px, calc(100vw - 32px));
+    padding: 20px 22px 18px;
+    border-radius: 10px;
     background: var(--bg_top_light, #ffffff);
-    color: var(--text_primary, #1f2329);
-    border: 1px solid rgba(128, 128, 128, 0.16);
-    box-shadow: 0 14px 38px rgba(0, 0, 0, 0.22);
-    animation: cu-confirm-pop-in 0.14s cubic-bezier(0.2, 0.85, 0.32, 1);
+    color: var(--text_primary, #000000);
+    border: 1px solid var(--border_primary, rgba(0, 0, 0, 0.08));
+    box-shadow: var(
+        --shadow_bg_middle_primary,
+        0 20px 48px rgba(0, 0, 0, 0.18),
+        0 2px 14px rgba(0, 0, 0, 0.1)
+    );
+    animation: cu-confirm-pop-in 0.16s cubic-bezier(0.2, 0.85, 0.32, 1);
     box-sizing: border-box;
 }
 
 body[q-theme="dark"] .cu-confirm-card {
-    background: var(--bg_top_light, #26282e);
-    color: var(--text_primary, #f0f2f5);
-    border-color: rgba(255, 255, 255, 0.11);
-    box-shadow: 0 16px 42px rgba(0, 0, 0, 0.48);
+    background: var(--bg_top_light, #303030);
+    color: var(--text_primary, rgba(255, 255, 255, 0.9));
+    border-color: var(--border_primary, rgba(255, 255, 255, 0.14));
+    box-shadow: 0 22px 54px rgba(0, 0, 0, 0.52), 0 2px 16px rgba(0, 0, 0, 0.32);
+}
+
+.cu-confirm-header {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding-right: 26px;
+}
+
+.cu-confirm-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    flex-shrink: 0;
+    color: var(--brand_standard, #0099ff);
+}
+
+.cu-confirm-badge.is-danger {
+    color: var(--feedback_error, #f74c30);
+}
+
+.cu-confirm-badge svg {
+    width: 20px;
+    height: 20px;
+    display: block;
 }
 
 .cu-confirm-title {
-    margin: 0 0 8px;
+    margin: 0;
     font-size: 15px;
     font-weight: 600;
-    line-height: 1.4;
+    line-height: 22px;
+    letter-spacing: 0.01em;
+}
+
+.cu-confirm-close {
+    position: absolute;
+    top: 14px;
+    right: 14px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    border: none;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--icon_secondary, rgba(0, 0, 0, 0.45));
+    cursor: pointer;
+    transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.cu-confirm-close:hover {
+    background: var(--overlay_hover, rgba(0, 0, 0, 0.05));
+    color: var(--icon_primary, rgba(0, 0, 0, 0.85));
+}
+
+body[q-theme="dark"] .cu-confirm-close {
+    color: var(--icon_secondary, rgba(255, 255, 255, 0.5));
+}
+
+body[q-theme="dark"] .cu-confirm-close:hover {
+    background: var(--overlay_hover, rgba(255, 255, 255, 0.08));
+    color: var(--icon_primary, rgba(255, 255, 255, 0.88));
+}
+
+.cu-confirm-close svg {
+    width: 15px;
+    height: 15px;
+    display: block;
+}
+
+.cu-confirm-body {
+    margin-top: 10px;
 }
 
 .cu-confirm-message {
     margin: 0;
-    font-size: 13.5px;
-    line-height: 1.56;
-    color: var(--text_secondary, #57606a);
+    font-size: 13px;
+    line-height: 1.58;
+    color: var(--text_primary_light, rgba(0, 0, 0, 0.62));
     word-break: break-word;
 }
 
 body[q-theme="dark"] .cu-confirm-message {
-    color: var(--text_secondary, rgba(255, 255, 255, 0.72));
+    color: var(--text_primary_light, rgba(255, 255, 255, 0.68));
 }
 
 .cu-confirm-preview {
-    margin-top: 10px;
-    padding: 6px 10px;
-    border-radius: 6px;
-    font-size: 12px;
-    line-height: 1.45;
-    background: rgba(127, 132, 142, 0.11);
-    border-left: 2.5px solid var(--brand_standard, #0099ff);
-    color: var(--text_secondary, #57606a);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-}
-
-.cu-confirm-preview.is-danger {
-    border-left-color: #e54d42;
+    margin-top: 12px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--fill_standard_secondary, rgba(0, 0, 0, 0.04));
+    border: 1px solid var(--border_dark, rgba(0, 0, 0, 0.07));
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    box-sizing: border-box;
 }
 
 body[q-theme="dark"] .cu-confirm-preview {
+    background: var(--fill_standard_secondary, rgba(255, 255, 255, 0.06));
+    border-color: var(--border_dark, rgba(255, 255, 255, 0.09));
+}
+
+.cu-confirm-media-single {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    max-height: 164px;
+    border-radius: 6px;
+    overflow: hidden;
+    background: rgba(0, 0, 0, 0.03);
+}
+
+body[q-theme="dark"] .cu-confirm-media-single {
+    background: rgba(255, 255, 255, 0.04);
+}
+
+.cu-confirm-media-single img {
+    display: block;
+    max-width: 100%;
+    max-height: 164px;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: 6px;
+}
+
+.cu-confirm-media-sticker {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+}
+
+.cu-confirm-media-sticker img {
+    display: block;
+    max-width: 88px;
+    max-height: 88px;
+    width: auto;
+    height: auto;
+    object-fit: contain;
+    border-radius: 4px;
+}
+
+.cu-confirm-media-grid {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.cu-confirm-media-cell {
+    position: relative;
+    width: 68px;
+    height: 68px;
+    border-radius: 6px;
+    overflow: hidden;
+    background: rgba(0, 0, 0, 0.04);
+    flex-shrink: 0;
+}
+
+body[q-theme="dark"] .cu-confirm-media-cell {
     background: rgba(255, 255, 255, 0.06);
-    color: rgba(255, 255, 255, 0.72);
+}
+
+.cu-confirm-media-cell img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+}
+
+.cu-confirm-media-more {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.48);
+    color: #ffffff;
+    font-size: 13px;
+    font-weight: 600;
+    pointer-events: none;
+}
+
+.cu-confirm-video-play {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+    width: 30px;
+    height: 30px;
+    border-radius: 50%;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(0, 0, 0, 0.56);
+    color: #ffffff;
+    pointer-events: none;
+}
+
+.cu-confirm-media-cell .cu-confirm-video-play {
+    width: 24px;
+    height: 24px;
+}
+
+.cu-confirm-video-play svg {
+    width: 16px;
+    height: 16px;
+    display: block;
+}
+
+.cu-confirm-video-duration {
+    position: absolute;
+    right: 6px;
+    bottom: 5px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: rgba(0, 0, 0, 0.58);
+    color: #ffffff;
+    font-size: 11px;
+    line-height: 15px;
+    pointer-events: none;
+}
+
+.cu-confirm-preview-text {
+    margin: 0;
+    font-size: 12.5px;
+    line-height: 1.52;
+    color: var(--text_secondary, rgba(0, 0, 0, 0.54));
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    overflow: hidden;
+    word-break: break-word;
+    user-select: text;
+}
+
+body[q-theme="dark"] .cu-confirm-preview-text {
+    color: var(--text_secondary, rgba(255, 255, 255, 0.64));
 }
 
 .cu-confirm-actions {
@@ -86,15 +305,16 @@ body[q-theme="dark"] .cu-confirm-preview {
 }
 
 .cu-confirm-btn {
-    min-width: 72px;
+    min-width: 74px;
     height: 30px;
-    padding: 0 14px;
+    padding: 0 15px;
     border-radius: 6px;
     font-family: inherit;
     font-size: 13px;
     font-weight: 500;
+    line-height: 28px;
     cursor: pointer;
-    transition: background-color 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+    transition: background-color 0.14s ease, border-color 0.14s ease, filter 0.14s ease;
     box-sizing: border-box;
 }
 
@@ -104,13 +324,30 @@ body[q-theme="dark"] .cu-confirm-preview {
 }
 
 .cu-confirm-btn--cancel {
-    border: 1px solid rgba(127, 132, 142, 0.28);
+    border: 1px solid var(--border_primary, rgba(0, 0, 0, 0.12));
     background: transparent;
-    color: inherit;
+    color: var(--text_primary, #1f2329);
 }
 
 .cu-confirm-btn--cancel:hover {
-    background: rgba(127, 132, 142, 0.12);
+    background: var(--overlay_hover, rgba(0, 0, 0, 0.05));
+}
+
+.cu-confirm-btn--cancel:active {
+    background: var(--overlay_pressed, rgba(0, 0, 0, 0.1));
+}
+
+body[q-theme="dark"] .cu-confirm-btn--cancel {
+    border-color: rgba(255, 255, 255, 0.16);
+    color: var(--text_primary, rgba(255, 255, 255, 0.9));
+}
+
+body[q-theme="dark"] .cu-confirm-btn--cancel:hover {
+    background: rgba(255, 255, 255, 0.08);
+}
+
+body[q-theme="dark"] .cu-confirm-btn--cancel:active {
+    background: rgba(255, 255, 255, 0.13);
 }
 
 .cu-confirm-btn--primary {
@@ -120,17 +357,25 @@ body[q-theme="dark"] .cu-confirm-preview {
 }
 
 .cu-confirm-btn--primary:hover {
-    opacity: 0.9;
+    filter: brightness(1.06);
+}
+
+.cu-confirm-btn--primary:active {
+    filter: brightness(0.93);
 }
 
 .cu-confirm-btn--danger {
     border: 1px solid transparent;
-    background: #e54d42;
+    background: var(--feedback_error, #f74c30);
     color: #ffffff;
 }
 
 .cu-confirm-btn--danger:hover {
-    background: #d63f35;
+    filter: brightness(1.06);
+}
+
+.cu-confirm-btn--danger:active {
+    filter: brightness(0.92);
 }
 
 @keyframes cu-confirm-fade-in {
@@ -141,19 +386,28 @@ body[q-theme="dark"] .cu-confirm-preview {
 @keyframes cu-confirm-pop-in {
     from {
         opacity: 0;
-        transform: scale(0.95);
+        transform: translateY(4px) scale(0.96);
     }
     to {
         opacity: 1;
-        transform: scale(1);
+        transform: translateY(0) scale(1);
     }
 }
 `;
+
+export interface ConfirmDialogMediaItem {
+    kind: "image" | "sticker" | "video";
+    src: string;
+    fallbackSrcs?: string[];
+    badgeText?: string;
+}
 
 export interface ConfirmDialogOptions {
     title: string;
     message: string;
     preview?: string;
+    fallbackPreview?: string;
+    mediaItems?: ConfirmDialogMediaItem[];
     confirmText?: string;
     cancelText?: string;
     danger?: boolean;
@@ -163,8 +417,9 @@ let styleHandle: CloverStyleHandle | null = null;
 let dismissCurrent: (() => void) | null = null;
 
 function ensureDialogStyle(): void {
-    if (styleHandle)
+    if (styleHandle?.element?.isConnected)
         return;
+    styleHandle?.();
     styleHandle = dom.injectStyle(DIALOG_CSS, {
         id: DIALOG_STYLE_ID,
     });
@@ -177,12 +432,124 @@ export function disposeConfirmDialogHost(): void {
     styleHandle = null;
 }
 
+function buildMediaElement(
+    items: ConfirmDialogMediaItem[],
+    onAllFailed: () => void,
+): HTMLElement | null {
+    const validItems = items.filter(it => Boolean(it.src?.trim()));
+    if (validItems.length === 0) {
+        return null;
+    }
+
+    const visibleItems = validItems.slice(0, 4);
+    const overflowCount = Math.max(0, validItems.length - visibleItems.length);
+    let remainingAlive = visibleItems.length;
+
+    const handleCellFailed = (cellEl: HTMLElement, rootEl: HTMLElement): void => {
+        cellEl.remove();
+        remainingAlive -= 1;
+        if (remainingAlive <= 0) {
+            rootEl.remove();
+            onAllFailed();
+        }
+    };
+
+    const bindImageWithFallbacks = (
+        img: HTMLImageElement,
+        item: ConfirmDialogMediaItem,
+        onExhausted: () => void,
+    ): void => {
+        const candidates = [
+            item.src,
+            ...(item.fallbackSrcs ?? []),
+        ].filter((u, idx, arr) => Boolean(u) && arr.indexOf(u) === idx);
+        let cursor = 0;
+
+        img.alt = "";
+        img.draggable = false;
+        img.decoding = "async";
+        img.addEventListener("error", () => {
+            cursor += 1;
+            if (cursor < candidates.length) {
+                img.src = candidates[cursor]!;
+            }
+            else {
+                onExhausted();
+            }
+        });
+        img.src = candidates[0]!;
+    };
+
+    if (visibleItems.length === 1) {
+        const single = visibleItems[0];
+        const wrap = document.createElement("div");
+        wrap.className = single.kind === "sticker"
+            ? "cu-confirm-media-sticker"
+            : "cu-confirm-media-single";
+
+        const img = document.createElement("img");
+        bindImageWithFallbacks(img, single, () => {
+            handleCellFailed(wrap, wrap);
+        });
+        wrap.append(img);
+
+        if (single.kind === "video") {
+            const playBadge = document.createElement("span");
+            playBadge.className = "cu-confirm-video-play";
+            playBadge.innerHTML = PLAY_ICON_SVG;
+            wrap.append(playBadge);
+
+            if (single.badgeText) {
+                const durEl = document.createElement("span");
+                durEl.className = "cu-confirm-video-duration";
+                durEl.textContent = single.badgeText;
+                wrap.append(durEl);
+            }
+        }
+        return wrap;
+    }
+
+    const grid = document.createElement("div");
+    grid.className = "cu-confirm-media-grid";
+
+    visibleItems.forEach((item, index) => {
+        const cell = document.createElement("div");
+        cell.className = "cu-confirm-media-cell";
+
+        const img = document.createElement("img");
+        bindImageWithFallbacks(img, item, () => {
+            handleCellFailed(cell, grid);
+        });
+        cell.append(img);
+
+        if (item.kind === "video") {
+            const playBadge = document.createElement("span");
+            playBadge.className = "cu-confirm-video-play";
+            playBadge.innerHTML = PLAY_ICON_SVG;
+            cell.append(playBadge);
+        }
+
+        if (index === visibleItems.length - 1 && overflowCount > 0) {
+            const moreOverlay = document.createElement("span");
+            moreOverlay.className = "cu-confirm-media-more";
+            moreOverlay.textContent = `+${overflowCount}`;
+            cell.append(moreOverlay);
+        }
+
+        grid.append(cell);
+    });
+
+    return grid;
+}
+
 export function showConfirmDialog(options: ConfirmDialogOptions): Promise<boolean> {
     ensureDialogStyle();
     dismissCurrent?.();
 
     return new Promise<boolean>(resolve => {
         let settled = false;
+        let pointerDownOnBackdrop = false;
+        const openedAt = performance.now();
 
         const backdrop = document.createElement("div");
         backdrop.className = "cu-confirm-backdrop cu-cjk-skip";
@@ -192,24 +559,85 @@ export function showConfirmDialog(options: ConfirmDialogOptions): Promise<boolea
         const card = document.createElement("div");
         card.className = "cu-confirm-card";
 
+        const header = document.createElement("div");
+        header.className = "cu-confirm-header";
+
+        const badge = document.createElement("span");
+        badge.className = options.danger
+            ? "cu-confirm-badge is-danger"
+            : "cu-confirm-badge";
+        badge.setAttribute("aria-hidden", "true");
+        badge.innerHTML = options.danger
+            ? DANGER_ICON_SVG
+            : INFO_ICON_SVG;
+
         const titleEl = document.createElement("h3");
         titleEl.className = "cu-confirm-title";
         titleEl.textContent = options.title;
 
+        header.append(badge, titleEl);
+
+        const closeBtn = document.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "cu-confirm-close";
+        closeBtn.setAttribute("aria-label", "关闭");
+        closeBtn.innerHTML = CLOSE_ICON_SVG;
+
+        const body = document.createElement("div");
+        body.className = "cu-confirm-body";
+
         const msgEl = document.createElement("p");
         msgEl.className = "cu-confirm-message";
         msgEl.textContent = options.message;
+        body.append(msgEl);
 
-        card.append(titleEl, msgEl);
+        const hasMedia = Boolean(options.mediaItems && options.mediaItems.length > 0);
+        const textToShow = (options.preview ?? "").trim();
+        const fallbackText = (options.fallbackPreview ?? "").trim();
 
-        if (options.preview) {
-            const previewEl = document.createElement("div");
-            previewEl.className = options.danger
-                ? "cu-confirm-preview is-danger"
-                : "cu-confirm-preview";
-            previewEl.textContent = options.preview;
-            previewEl.title = options.preview;
-            card.append(previewEl);
+        if (hasMedia || textToShow || fallbackText) {
+            const previewBox = document.createElement("div");
+            previewBox.className = "cu-confirm-preview";
+
+            let previewTextEl: HTMLParagraphElement | null = null;
+            const ensurePreviewText = (content: string): void => {
+                if (!content) {
+                    return;
+                }
+                if (!previewTextEl) {
+                    previewTextEl = document.createElement("p");
+                    previewTextEl.className = "cu-confirm-preview-text";
+                    previewBox.append(previewTextEl);
+                }
+                previewTextEl.textContent = content;
+                previewBox.title = content;
+            };
+
+            const mediaRoot = hasMedia
+                ? buildMediaElement(options.mediaItems!, () => {
+                        if (!textToShow && fallbackText) {
+                            ensurePreviewText(fallbackText);
+                        }
+                        else if (!textToShow && !fallbackText) {
+                            previewBox.remove();
+                        }
+                    })
+                : null;
+
+            if (mediaRoot) {
+                previewBox.append(mediaRoot);
+            }
+
+            if (textToShow) {
+                ensurePreviewText(textToShow);
+            }
+            else if (!mediaRoot && fallbackText) {
+                ensurePreviewText(fallbackText);
+            }
+
+            if (previewBox.childElementCount > 0) {
+                body.append(previewBox);
+            }
         }
 
         const actions = document.createElement("div");
@@ -228,7 +656,7 @@ export function showConfirmDialog(options: ConfirmDialogOptions): Promise<boolea
         confirmBtn.textContent = options.confirmText || "确定";
 
         actions.append(cancelBtn, confirmBtn);
-        card.append(actions);
+        card.append(header, closeBtn, body, actions);
         backdrop.append(card);
 
         const finish = (result: boolean): void => {
@@ -257,31 +685,38 @@ export function showConfirmDialog(options: ConfirmDialogOptions): Promise<boolea
 
         dismissCurrent = cancelCurrent;
 
+        closeBtn.addEventListener("click", ev => {
+            ev.stopPropagation();
+            finish(false);
+        });
         cancelBtn.addEventListener("click", ev => {
             ev.stopPropagation();
             finish(false);
         });
         confirmBtn.addEventListener("click", ev => {
             ev.stopPropagation();
+            if (!ev.isTrusted || performance.now() - openedAt < MIN_CONFIRM_ARM_MS) {
+                ev.preventDefault();
+                return;
+            }
             finish(true);
         });
-        backdrop.addEventListener("mousedown", ev => {
-            if (ev.target === backdrop) {
+        backdrop.addEventListener("pointerdown", ev => {
+            pointerDownOnBackdrop = ev.target === backdrop;
+        });
+        backdrop.addEventListener("click", ev => {
+            if (pointerDownOnBackdrop && ev.target === backdrop) {
                 finish(false);
             }
+            pointerDownOnBackdrop = false;
         });
 
         window.addEventListener("keydown", onKeyDown, true);
         document.body.append(backdrop);
 
         window.requestAnimationFrame(() => {
-            if (settled)
-                return;
-            if (options.danger) {
-                cancelBtn.focus();
-            }
-            else {
-                confirmBtn.focus();
+            if (!settled) {
+                cancelBtn.focus({ preventScroll: true });
             }
         });
     });

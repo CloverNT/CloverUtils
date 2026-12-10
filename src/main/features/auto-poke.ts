@@ -7,6 +7,7 @@ import { normalizeUin } from "./types";
 
 const MAX_EVENT_AGE_MS = 60_000;
 const DEDUPE_TTL_MS = 30_000;
+const ECHO_SUPPRESS_TTL_MS = 6_000;
 
 function toTimestampMs(raw: unknown): number {
     let n = 0;
@@ -38,6 +39,8 @@ export class AutoPokeFeature implements MainFeature {
     private env!: MainFeatureEnv;
     private readonly cooldownMap = new Map<string, number>();
     private readonly seenPokeFingerprints = new Map<string, number>();
+    private readonly recentAutoSentEchoKeys = new Map<string, number>();
+    private readonly uinToUidCache = new Map<string, string>();
     private readonly cleanups: Cleanup[] = [];
 
     init(env: MainFeatureEnv): void {
@@ -72,9 +75,82 @@ export class AutoPokeFeature implements MainFeature {
     dispose(): void {
         this.cooldownMap.clear();
         this.seenPokeFingerprints.clear();
+        this.recentAutoSentEchoKeys.clear();
+        this.uinToUidCache.clear();
         for (const off of this.cleanups.splice(0).toReversed()) {
             off();
         }
+    }
+
+    private async resolveUidForUin(uin: string, selfUin: string, selfUid: string): Promise<string> {
+        if (!uin) {
+            return "";
+        }
+        if (selfUin && uin === selfUin && selfUid) {
+            return selfUid;
+        }
+        const cached = this.uinToUidCache.get(uin);
+        if (cached) {
+            return cached;
+        }
+        try {
+            const syncUid = this.env.ctx.nt.user.getCachedUid(uin);
+            if (typeof syncUid === "string" && syncUid.trim()) {
+                const trimmed = syncUid.trim();
+                this.uinToUidCache.set(uin, trimmed);
+                return trimmed;
+            }
+            const resolved = await this.env.ctx.nt.user.resolveUid(uin);
+            if (typeof resolved === "string" && resolved.trim()) {
+                const trimmed = resolved.trim();
+                this.uinToUidCache.set(uin, trimmed);
+                return trimmed;
+            }
+        }
+        catch {}
+        return "";
+    }
+
+    private consumeDuplicateOrRecordPoke(info: {
+        isGroup: boolean;
+        groupId?: string;
+        senderUin: string;
+        targetUin: string;
+        tsMs: number;
+    }): boolean {
+        const now = Date.now();
+        const echoKey = `${
+            info.isGroup
+                ? `g:${info.groupId}`
+                : "f"
+        }:${info.senderUin}:${info.targetUin}`;
+        const autoSentAt = this.recentAutoSentEchoKeys.get(echoKey);
+        if (autoSentAt !== undefined) {
+            if (now - autoSentAt < ECHO_SUPPRESS_TTL_MS) {
+                this.recentAutoSentEchoKeys.delete(echoKey);
+                return true;
+            }
+            this.recentAutoSentEchoKeys.delete(echoKey);
+        }
+
+        const tsBucket
+            = info.tsMs > 0
+                ? Math.floor(info.tsMs / 1000)
+                : Math.floor(now / 2000);
+        const fp = `${echoKey}:${tsBucket}`;
+        const prevSeen = this.seenPokeFingerprints.get(fp);
+        if (prevSeen !== undefined && now - prevSeen < DEDUPE_TTL_MS) {
+            return true;
+        }
+        this.seenPokeFingerprints.set(fp, now);
+        if (this.seenPokeFingerprints.size > 256) {
+            for (const [k, t] of this.seenPokeFingerprints.entries()) {
+                if (now - t > DEDUPE_TTL_MS) {
+                    this.seenPokeFingerprints.delete(k);
+                }
+            }
+        }
+        return false;
     }
 
     private async handleGroupPokeEvent(ev: GroupPokeEvent): Promise<void> {
@@ -89,23 +165,36 @@ export class AutoPokeFeature implements MainFeature {
         if (!isFreshTimestamp(tsMs))
             return;
 
+        if (
+            this.consumeDuplicateOrRecordPoke({
+                isGroup: true,
+                groupId,
+                senderUin,
+                targetUin,
+                tsMs,
+            })
+        ) {
+            return;
+        }
+
+        const targetUid = await this.resolveUidForUin(targetUin, self.uin, self.uid);
         this.pushPokeStream({
             isGroup: true,
             groupId,
+            peerUid: groupId,
             senderUin,
             targetUin,
+            targetUid: targetUid || undefined,
             timestamp: tsMs || Date.now(),
         });
 
         if (!self.uin || targetUin !== self.uin || senderUin === self.uin)
             return;
 
-        this.processVerifiedPoke({
+        this.scheduleAutoPokeBack({
             isGroup: true,
             groupId,
             senderUin,
-            targetUin,
-            tsMs,
         });
     }
 
@@ -120,21 +209,40 @@ export class AutoPokeFeature implements MainFeature {
         if (!isFreshTimestamp(tsMs))
             return;
 
+        if (
+            this.consumeDuplicateOrRecordPoke({
+                isGroup: false,
+                senderUin,
+                targetUin,
+                tsMs,
+            })
+        ) {
+            return;
+        }
+
+        const otherUin = self.uin && senderUin === self.uin
+            ? targetUin
+            : senderUin;
+        const [peerUid, targetUid] = await Promise.all([
+            this.resolveUidForUin(otherUin, self.uin, self.uid),
+            this.resolveUidForUin(targetUin, self.uin, self.uid),
+        ]);
+
         this.pushPokeStream({
             isGroup: false,
+            peerUid: peerUid || undefined,
             senderUin,
             targetUin,
+            targetUid: targetUid || undefined,
             timestamp: tsMs || Date.now(),
         });
 
         if (!self.uin || targetUin !== self.uin || senderUin === self.uin)
             return;
 
-        this.processVerifiedPoke({
+        this.scheduleAutoPokeBack({
             isGroup: false,
             senderUin,
-            targetUin,
-            tsMs,
         });
     }
 
@@ -147,36 +255,11 @@ export class AutoPokeFeature implements MainFeature {
         catch {}
     }
 
-    private processVerifiedPoke(info: {
+    private scheduleAutoPokeBack(info: {
         isGroup: boolean;
         groupId?: string;
         senderUin: string;
-        targetUin: string;
-        tsMs: number;
     }): void {
-        const now = Date.now();
-        const tsBucket
-            = info.tsMs > 0
-                ? Math.floor(info.tsMs / 1000)
-                : Math.floor(now / 2000);
-        const fp = `${
-            info.isGroup
-                ? `g:${info.groupId}`
-                : "f"
-        }:${info.senderUin}:${info.targetUin}:${tsBucket}`;
-        const prevSeen = this.seenPokeFingerprints.get(fp);
-        if (prevSeen !== undefined && now - prevSeen < DEDUPE_TTL_MS) {
-            return;
-        }
-        this.seenPokeFingerprints.set(fp, now);
-        if (this.seenPokeFingerprints.size > 256) {
-            for (const [k, t] of this.seenPokeFingerprints.entries()) {
-                if (now - t > DEDUPE_TTL_MS) {
-                    this.seenPokeFingerprints.delete(k);
-                }
-            }
-        }
-
         const cooldownKey = info.isGroup
             ? `group:${info.groupId}:${info.senderUin}`
             : `friend:${info.senderUin}`;
@@ -260,15 +343,25 @@ export class AutoPokeFeature implements MainFeature {
         if (!this.env.config.get().autoPoke.enabled)
             return;
         try {
+            const self = this.env.getSelf();
             await this.env.ctx.nt.msg.sendGroupPoke(groupIdStr, targetUinStr);
             this.env.stats.autoPokeCount += 1;
             this.env.stats.autoPokeGroupCount += 1;
             this.env.stats.lastPokeBackTime = Date.now();
+            if (self.uin) {
+                this.recentAutoSentEchoKeys.set(
+                    `g:${groupIdStr}:${self.uin}:${targetUinStr}`,
+                    Date.now(),
+                );
+            }
+            const targetUid = await this.resolveUidForUin(targetUinStr, self.uin, self.uid);
             this.pushPokeStream({
                 isGroup: true,
                 groupId: groupIdStr,
-                senderUin: this.env.getSelf().uin,
+                peerUid: groupIdStr,
+                senderUin: self.uin,
                 targetUin: targetUinStr,
+                targetUid: targetUid || undefined,
                 timestamp: Date.now(),
             });
         }
@@ -283,14 +376,24 @@ export class AutoPokeFeature implements MainFeature {
         if (!this.env.config.get().autoPoke.enabled)
             return;
         try {
+            const self = this.env.getSelf();
             await this.env.ctx.nt.msg.sendFriendPoke(targetUinStr);
             this.env.stats.autoPokeCount += 1;
             this.env.stats.autoPokeFriendCount += 1;
             this.env.stats.lastPokeBackTime = Date.now();
+            if (self.uin) {
+                this.recentAutoSentEchoKeys.set(
+                    `f:${self.uin}:${targetUinStr}`,
+                    Date.now(),
+                );
+            }
+            const targetUid = await this.resolveUidForUin(targetUinStr, self.uin, self.uid);
             this.pushPokeStream({
                 isGroup: false,
-                senderUin: this.env.getSelf().uin,
+                peerUid: targetUid || undefined,
+                senderUin: self.uin,
                 targetUin: targetUinStr,
+                targetUid: targetUid || undefined,
                 timestamp: Date.now(),
             });
         }

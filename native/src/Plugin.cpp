@@ -1,6 +1,7 @@
 #include <atomic>
 #include <cctype>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <deque>
@@ -8,8 +9,13 @@
 #include <mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
+
+#if defined(CloverNT_SYSTEM_WINDOWS)
+    #include <windows.h>
+#endif
 
 #include <CloverNT/API/Bridge.hpp>
 #include <CloverNT/API/Events/BuiltInEvents.hpp>
@@ -37,8 +43,13 @@ namespace {
         bool retainSelfRecall{false};
     };
 
+    struct InitialEnhancementConfig {
+        bool antiScreenCapture{false};
+    };
+
     struct InitialPluginConfig {
-        InitialAntiRecallConfig antiRecall{};
+        InitialAntiRecallConfig  antiRecall{};
+        InitialEnhancementConfig enhancement{};
     };
 
     struct CoreAntiRecallOptions {
@@ -54,6 +65,186 @@ namespace {
         bool recallHooked{};
         bool tracelessHooked{};
     };
+
+    struct CoreScreenCaptureStatus {
+        bool         supported{};
+        bool         enabled{};
+        std::int32_t appliedCount{};
+    };
+
+#if defined(CloverNT_SYSTEM_WINDOWS)
+    #ifndef WDA_NONE
+        #define WDA_NONE 0x00000000
+    #endif
+    #ifndef WDA_EXCLUDEFROMCAPTURE
+        #define WDA_EXCLUDEFROMCAPTURE 0x00000011
+    #endif
+
+    class WindowCaptureProtection final {
+    public:
+        static auto instance() noexcept -> WindowCaptureProtection& {
+            static WindowCaptureProtection inst;
+            return inst;
+        }
+
+        auto sync(const bool enable) -> CoreScreenCaptureStatus {
+            std::scoped_lock lock(mMutex);
+            const bool       wasEnabled = mEnabled.exchange(enable, std::memory_order_acq_rel);
+            std::int32_t     applied    = 0;
+
+            if (enable) {
+                ensureWatcherLocked();
+                applied = applyToAllProcessWindows(true);
+            } else {
+                stopWatcherLocked();
+                if (wasEnabled) {
+                    applied = applyToAllProcessWindows(false);
+                }
+            }
+
+            return CoreScreenCaptureStatus{
+                    .supported    = true,
+                    .enabled      = enable,
+                    .appliedCount = applied,
+            };
+        }
+
+        void shutdown() noexcept {
+            std::scoped_lock lock(mMutex);
+            const bool       wasEnabled = mEnabled.exchange(false, std::memory_order_acq_rel);
+            stopWatcherLocked();
+            if (wasEnabled) {
+                (void) applyToAllProcessWindows(false);
+            }
+        }
+
+    private:
+        WindowCaptureProtection() = default;
+
+        static bool applyToWindow(HWND hwnd, const bool enable) noexcept {
+            if (hwnd == nullptr || !::IsWindow(hwnd)) {
+                return false;
+            }
+            const HWND root = ::GetAncestor(hwnd, GA_ROOT);
+            if (root == nullptr || root != hwnd) {
+                return false;
+            }
+            DWORD pid = 0;
+            (void) ::GetWindowThreadProcessId(hwnd, &pid);
+            if (pid != ::GetCurrentProcessId()) {
+                return false;
+            }
+
+            const DWORD target  = enable ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE;
+            DWORD       current = 0;
+            if (::GetWindowDisplayAffinity(hwnd, &current) != FALSE && current == target) {
+                return true;
+            }
+            return ::SetWindowDisplayAffinity(hwnd, target) != FALSE;
+        }
+
+        static auto applyToAllProcessWindows(const bool enable) noexcept -> std::int32_t {
+            struct EnumCtx {
+                bool         enable{};
+                std::int32_t count{};
+            } ctx{.enable = enable, .count = 0};
+
+            (void) ::EnumWindows(
+                    +[](HWND hwnd, LPARAM lParam) -> BOOL {
+                        auto* state = reinterpret_cast<EnumCtx*>(lParam);
+                        if (applyToWindow(hwnd, state->enable)) {
+                            ++state->count;
+                        }
+                        return TRUE;
+                    },
+                    reinterpret_cast<LPARAM>(&ctx));
+            return ctx.count;
+        }
+
+        static void CALLBACK onWinEvent(HWINEVENTHOOK,
+                                        const DWORD event,
+                                        HWND        hwnd,
+                                        const LONG  idObject,
+                                        const LONG  idChild,
+                                        DWORD,
+                                        DWORD) noexcept {
+            if ((event != EVENT_OBJECT_CREATE && event != EVENT_OBJECT_SHOW) || idObject != OBJID_WINDOW ||
+                idChild != CHILDID_SELF || hwnd == nullptr) {
+                return;
+            }
+            auto& self = instance();
+            if (!self.mEnabled.load(std::memory_order_acquire)) {
+                return;
+            }
+            const HWND root = ::GetAncestor(hwnd, GA_ROOT);
+            if (root != nullptr) {
+                (void) applyToWindow(root, true);
+            }
+        }
+
+        void ensureWatcherLocked() {
+            if (mWatcherRunning) {
+                return;
+            }
+            std::mutex              startMutex;
+            std::condition_variable startCv;
+            bool                    started = false;
+            DWORD                   tid     = 0;
+
+            mWatcherThread = std::thread([&startMutex, &startCv, &started, &tid]() {
+                MSG msg{};
+                (void) ::PeekMessageW(&msg, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+                const HWINEVENTHOOK hook = ::SetWinEventHook(EVENT_OBJECT_CREATE,
+                                                             EVENT_OBJECT_SHOW,
+                                                             nullptr,
+                                                             &WindowCaptureProtection::onWinEvent,
+                                                             ::GetCurrentProcessId(),
+                                                             0,
+                                                             WINEVENT_OUTOFCONTEXT);
+                {
+                    std::scoped_lock lk(startMutex);
+                    tid     = ::GetCurrentThreadId();
+                    started = true;
+                }
+                startCv.notify_one();
+
+                while (::GetMessageW(&msg, nullptr, 0, 0) > 0) {
+                    ::TranslateMessage(&msg);
+                    ::DispatchMessageW(&msg);
+                }
+
+                if (hook != nullptr) {
+                    (void) ::UnhookWinEvent(hook);
+                }
+            });
+
+            std::unique_lock lk(startMutex);
+            startCv.wait(lk, [&started]() { return started; });
+            mWatcherThreadId = tid;
+            mWatcherRunning  = true;
+        }
+
+        void stopWatcherLocked() noexcept {
+            if (!mWatcherRunning) {
+                return;
+            }
+            if (mWatcherThreadId != 0) {
+                (void) ::PostThreadMessageW(mWatcherThreadId, WM_QUIT, 0, 0);
+            }
+            if (mWatcherThread.joinable()) {
+                mWatcherThread.join();
+            }
+            mWatcherThreadId = 0;
+            mWatcherRunning  = false;
+        }
+
+        std::mutex        mMutex;
+        std::atomic<bool> mEnabled{false};
+        std::thread       mWatcherThread;
+        DWORD             mWatcherThreadId{0};
+        bool              mWatcherRunning{false};
+    };
+#endif
 
     struct CoreRecallEvent {
         std::string  msgId;
@@ -102,6 +293,7 @@ namespace {
         bool load() {
             mOwnerPlugin = Plugin::PluginManager::currentPlugin();
 
+            bool initialAntiCapture = false;
             try {
                 const auto  persisted = config<InitialPluginConfig>({});
                 const auto& ar        = persisted->antiRecall;
@@ -109,7 +301,16 @@ namespace {
                 mInterceptGroup.store(ar.interceptGroup, std::memory_order_relaxed);
                 mInterceptPrivate.store(ar.interceptPrivate, std::memory_order_relaxed);
                 mRetainSelfRecall.store(ar.retainSelfRecall, std::memory_order_relaxed);
+                initialAntiCapture = persisted->enhancement.antiScreenCapture;
             } catch (...) {}
+
+#if defined(CloverNT_SYSTEM_WINDOWS)
+            if (initialAntiCapture) {
+                (void) WindowCaptureProtection::instance().sync(true);
+            }
+#else
+            (void) initialAntiCapture;
+#endif
 
             {
                 const Reflect::ScopedOwnerPlugin ownerGuard(self().ownerKey());
@@ -162,6 +363,31 @@ namespace {
                 return false;
             }
 
+            if (auto h = bridge().handle(
+                        "coreSyncScreenCapture",
+                        [](const bool enable) -> CoreScreenCaptureStatus {
+#if defined(CloverNT_SYSTEM_WINDOWS)
+                            return WindowCaptureProtection::instance().sync(enable);
+#else
+                            return CoreScreenCaptureStatus{
+                                    .supported    = false,
+                                    .enabled      = enable,
+                                    .appliedCount = 0,
+                            };
+#endif
+                        },
+                        Bridge::HandleOptions{
+                                .visibility = Bridge::Visibility::Private,
+                                .exposure   = Bridge::Exposure::MainOnly,
+                                .execution  = Bridge::ExecutionPolicy::Inline,
+                        });
+                h) {
+                mScreenCaptureRpc = std::move(*h);
+            } else {
+                logger().error("Failed to register coreSyncScreenCapture: {}", h.error().message);
+                return false;
+            }
+
             if (auto sub = events().on<Event::Events::Ready>([this](const Event::ReadyEvent& ev) {
                     if (!ev.uid.empty()) {
                         std::scoped_lock lock(mStateMutex);
@@ -209,9 +435,14 @@ namespace {
                 mStringRelease = {};
             }
 
+            mScreenCaptureRpc.reset();
             mDrainRpc.reset();
             mSyncRpc.reset();
             mRecallStream.close();
+
+#if defined(CloverNT_SYSTEM_WINDOWS)
+            WindowCaptureProtection::instance().shutdown();
+#endif
 
             {
                 std::scoped_lock lock(mStateMutex);
@@ -586,6 +817,7 @@ namespace {
         Bridge::Stream<CoreRecallEvent> mRecallStream;
         Bridge::ScopedHandle            mSyncRpc;
         Bridge::ScopedHandle            mDrainRpc;
+        Bridge::ScopedHandle            mScreenCaptureRpc;
 
         std::atomic<bool> mEnabled{true};
         std::atomic<bool> mInterceptGroup{true};

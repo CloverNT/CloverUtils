@@ -11,11 +11,13 @@ export const BRIDGE_RPC = {
     RELOAD_CHAT_WINDOWS: "reloadChatWindows",
     OPEN_EXTERNAL_URL: "openExternalUrl",
     GET_RECALLED_LIST: "getRecalledList",
+    RESOLVE_AVATAR_PENDANTS: "resolveAvatarPendants",
 } as const;
 
 export const CORE_BRIDGE_RPC = {
     SYNC_ANTI_RECALL_CONFIG: "coreSyncAntiRecallConfig",
     DRAIN_BUFFERED_RECALLS: "coreDrainBufferedRecalls",
+    SYNC_SCREEN_CAPTURE: "coreSyncScreenCapture",
 } as const;
 
 export const CORE_BRIDGE_STREAM = {
@@ -40,6 +42,20 @@ export interface CoreAntiRecallStatus {
     wrapperLoaded: boolean;
     recallHooked: boolean;
     tracelessHooked: boolean;
+}
+
+export interface CoreScreenCaptureStatus {
+    supported: boolean;
+    enabled: boolean;
+    appliedCount: number;
+}
+
+export interface AvatarPendantQuery {
+    key: string;
+    uid?: string;
+    uin?: string;
+    pendantId?: string;
+    guildAvatarPendant?: string;
 }
 
 export interface CoreRecallEvent {
@@ -79,8 +95,10 @@ export interface AntiRecallStreamEvent {
 export interface PokeStreamEvent {
     isGroup: boolean;
     groupId?: string;
+    peerUid?: string;
     senderUin: string;
     targetUin: string;
+    targetUid?: string;
     timestamp: number;
 }
 
@@ -105,4 +123,5 @@ export interface PluginStats {
     lastPokeBackTime: number;
     lastEmojiPatchSummary: string;
     unavailableEmojiCount: number;
+    preCachedImageCount: number;
 }

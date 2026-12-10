@@ -1,5 +1,6 @@
 import type {
     AntiRecallStreamEvent,
+    AvatarPendantQuery,
     CloverUtilsConfig,
     DeepPartial,
     PluginStats,
@@ -62,6 +63,15 @@ export const cloverUtilsApi = {
 
     getRecalledList(): Promise<RecallNotice[]> {
         return pluginBridge.call<RecallNotice[]>(BRIDGE_RPC.GET_RECALLED_LIST);
+    },
+
+    resolveAvatarPendants(
+        queries: AvatarPendantQuery[],
+    ): Promise<Record<string, string>> {
+        return pluginBridge.call<Record<string, string>>(
+            BRIDGE_RPC.RESOLVE_AVATAR_PENDANTS,
+            queries,
+        );
     },
 
     subscribeAntiRecall(

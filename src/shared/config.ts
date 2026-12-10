@@ -72,9 +72,19 @@ export interface ChatInteractionConfig {
     pokeAvatarSpring: boolean;
 }
 
+export interface ClientEnhancementConfig {
+    bypassUrlCheck: boolean;
+    arkDirectLink: boolean;
+    disableUpdateCheck: boolean;
+    preCacheImages: boolean;
+    restoreAvatarPendant: boolean;
+    antiScreenCapture: boolean;
+}
+
 export interface CloverUtilsConfig {
     antiRecall: AntiRecallConfig;
     chatInteraction: ChatInteractionConfig;
+    enhancement: ClientEnhancementConfig;
     hiddenEmojis: HiddenEmojisConfig;
     reactionEmojis: ReactionEmojisConfig;
     markdown: MarkdownConfig;
@@ -101,6 +111,14 @@ export const DEFAULT_CONFIG: CloverUtilsConfig = {
         confirmGroupAdminRecall: true,
         confirmGroupEssence: true,
         pokeAvatarSpring: true,
+    },
+    enhancement: {
+        bypassUrlCheck: true,
+        arkDirectLink: true,
+        disableUpdateCheck: true,
+        preCacheImages: true,
+        restoreAvatarPendant: true,
+        antiScreenCapture: false,
     },
     hiddenEmojis: {
         enabled: true,
@@ -207,6 +225,11 @@ export function normalizeConfig(
             ? src.chatInteraction
             : {}
     ) as Record<string, unknown>;
+    const enh = (
+        src.enhancement && typeof src.enhancement === "object"
+            ? src.enhancement
+            : {}
+    ) as Record<string, unknown>;
     const he = (
         src.hiddenEmojis && typeof src.hiddenEmojis === "object"
             ? src.hiddenEmojis
@@ -276,6 +299,32 @@ export function normalizeConfig(
             pokeAvatarSpring: asBool(
                 ci.pokeAvatarSpring,
                 base.chatInteraction.pokeAvatarSpring,
+            ),
+        },
+        enhancement: {
+            bypassUrlCheck: asBool(
+                enh.bypassUrlCheck,
+                base.enhancement.bypassUrlCheck,
+            ),
+            arkDirectLink: asBool(
+                enh.arkDirectLink,
+                base.enhancement.arkDirectLink,
+            ),
+            disableUpdateCheck: asBool(
+                enh.disableUpdateCheck,
+                base.enhancement.disableUpdateCheck,
+            ),
+            preCacheImages: asBool(
+                enh.preCacheImages,
+                base.enhancement.preCacheImages,
+            ),
+            restoreAvatarPendant: asBool(
+                enh.restoreAvatarPendant,
+                base.enhancement.restoreAvatarPendant,
+            ),
+            antiScreenCapture: asBool(
+                enh.antiScreenCapture,
+                base.enhancement.antiScreenCapture,
             ),
         },
         hiddenEmojis: {
@@ -396,4 +445,35 @@ export function parseIdSet(raw: string): Set<string> {
         }
     }
     return out;
+}
+
+export function normalizeNumericId(raw: unknown): string {
+    if (typeof raw === "bigint") {
+        return raw > 0n
+            ? raw.toString()
+            : "";
+    }
+    if (typeof raw === "number") {
+        return Number.isFinite(raw) && raw > 0
+            ? Math.trunc(raw).toString()
+            : "";
+    }
+    if (typeof raw === "string") {
+        const trimmed = raw.trim();
+        return /^[1-9]\d*$/.test(trimmed)
+            ? trimmed
+            : "";
+    }
+    return "";
+}
+
+export function toAppImgUrl(localPath: string): string {
+    const trimmed = localPath.trim();
+    if (!trimmed) {
+        return "";
+    }
+    if (/^(?:app|appimg|blob|data|https?):/i.test(trimmed)) {
+        return trimmed;
+    }
+    return encodeURI(`appimg://${trimmed.replaceAll("\\", "/")}`);
 }

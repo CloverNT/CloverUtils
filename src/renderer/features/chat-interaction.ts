@@ -8,10 +8,11 @@ import type {
     CloverUtilsConfig,
     PokeStreamEvent,
 } from "../../shared";
+import type { ConfirmDialogMediaItem } from "../ui/confirm-dialog";
 import type { RendererFeature } from "./types";
 
-import { dom, stores, ui, vue, webpack } from "clover:renderer";
-import { DEFAULT_CONFIG } from "../../shared";
+import { chat, dom, stores, ui, vue, webpack } from "clover:renderer";
+import { DEFAULT_CONFIG, toAppImgUrl } from "../../shared";
 import { cloverUtilsApi, rendererLog } from "../bridge-client";
 import {
     disposeConfirmDialogHost,
@@ -19,9 +20,13 @@ import {
 } from "../ui/confirm-dialog";
 
 const STYLE_ID = "cloverutils-chat-interaction-styles";
+const PLUS_ONE_ICON_NAME = "cu_plus_one";
+const PLUS_ONE_SVG_KEY = "cu_plus_one_16";
+const PLUS_ONE_ICON_SVG = "<svg viewBox=\"0 0 16 16\" fill=\"none\" xmlns=\"http://www.w3.org/2000/svg\"><circle cx=\"8\" cy=\"8\" r=\"6\" stroke=\"currentColor\"/><path d=\"M4.95 8H7.65M6.3 6.65V9.35M9.4 6.75L10.55 5.75V10.25\" stroke=\"currentColor\" stroke-linecap=\"round\" stroke-linejoin=\"round\"/></svg>";
 const WINDOW_SHAKE_CONFIRM_MS = 3500;
 const POKE_ANIMATION_DURATION_MS = 300;
-const POKE_DEDUPE_MS = 220;
+const POKE_ELEMENT_COOLDOWN_MS = 750;
+const LOCAL_POKE_ECHO_SUPPRESS_MS = 5000;
 const CLICK_MEMORY_TTL_MS = 12_000;
 
 const INTERACTION_CSS = `
@@ -79,10 +84,16 @@ interface MsgElementLike {
         faceName?: string;
         emojiPackageId?: number;
         emojiId?: string;
+        staticFacePath?: string;
+        dynamicFacePath?: string;
     };
     pttElement?: Record<string, unknown>;
     videoElement?: Record<string, unknown>;
-    fileElement?: { fileName?: string };
+    fileElement?: {
+        fileName?: string;
+        filePath?: string;
+        picThumbPath?: unknown;
+    };
     arkElement?: Record<string, unknown>;
     multiForwardMsgElement?: Record<string, unknown>;
     [key: string]: unknown;
@@ -171,17 +182,23 @@ interface ForwardMsgServiceLike {
     }) => Promise<{ result?: number; errMsg?: string } | undefined>;
 }
 
+interface ContextMenuHandlerFn {
+    (
+        this: ContextMenuItemLike,
+        msgRecord: MsgRecordLike,
+        element?: MsgElementLike,
+        opts?: ContextMenuOptionsArgLike,
+        ...rest: unknown[]
+    ): unknown;
+    __cuEssenceRawHandler?: ContextMenuHandlerFn;
+}
+
 interface ContextMenuItemLike {
     type?: number;
     text?: string;
     icon?: string;
     when?: (ctx: ContextMenuContextLike) => boolean;
-    handler?: (
-        msgRecord: MsgRecordLike,
-        element?: MsgElementLike,
-        opts?: ContextMenuOptionsArgLike,
-        ...rest: unknown[]
-    ) => unknown;
+    handler?: ContextMenuHandlerFn;
     msgService?: MsgServiceLike;
     forwardMsgService?: ForwardMsgServiceLike;
     checkMarketFaceAuth?: (element?: MsgElementLike) => Promise<boolean>;
@@ -189,6 +206,48 @@ interface ContextMenuItemLike {
 
 interface AnimatedAvatarElement extends HTMLElement {
     __cuPokeAnimation?: Animation | null;
+    __cuLastPokeAt?: number;
+}
+
+interface OutgoingPokeMemory {
+    timestamp: number;
+    chatType: number;
+    peerUid: string;
+    targetUid: string;
+    targetUin: string;
+}
+
+interface QqKitSvgConfigLike {
+    base: string;
+    isSameOrigin: boolean;
+    iconMap: Record<string, string>;
+    iconLoadingMap: Record<string, Promise<string>>;
+}
+
+function ensurePlusOneSvgIcon(): void {
+    const win = window as Window & {
+        PCQQKIT_SVG_CONFIG?: QqKitSvgConfigLike;
+    };
+    if (!win.PCQQKIT_SVG_CONFIG) {
+        win.PCQQKIT_SVG_CONFIG = {
+            base: "",
+            isSameOrigin: true,
+            iconMap: {},
+            iconLoadingMap: {},
+        };
+    }
+    if (win.PCQQKIT_SVG_CONFIG.iconMap) {
+        win.PCQQKIT_SVG_CONFIG.iconMap[PLUS_ONE_SVG_KEY] = PLUS_ONE_ICON_SVG;
+    }
+}
+
+function removePlusOneSvgIcon(): void {
+    const win = window as Window & {
+        PCQQKIT_SVG_CONFIG?: QqKitSvgConfigLike;
+    };
+    if (win.PCQQKIT_SVG_CONFIG?.iconMap?.[PLUS_ONE_SVG_KEY] === PLUS_ONE_ICON_SVG) {
+        delete win.PCQQKIT_SVG_CONFIG.iconMap[PLUS_ONE_SVG_KEY];
+    }
 }
 
 const NON_REPEATABLE_MSG_TYPES = new Set<number>([
@@ -285,26 +344,13 @@ function normalizeId(val: unknown): string {
 }
 
 function extractMsgRecordLight(el: Element | null): MsgRecordLike | null {
-    if (!el)
-        return null;
-
-    let curInst = vue.getInstance(el, { closest: true });
-    while (curInst) {
-        for (const bag of [curInst.props, curInst.setupState]) {
-            if (!bag || typeof bag !== "object")
-                continue;
-            const candidate = (bag.msgRecord ?? bag.message ?? bag.msg) as
-                | MsgRecordLike
-                | undefined;
-            if (
-                candidate
-                && typeof candidate === "object"
-                && ("senderUid" in candidate || "msgId" in candidate)
-            ) {
-                return candidate;
-            }
-        }
-        curInst = curInst.parent;
+    const candidate = chat.getMessage(el);
+    if (
+        candidate
+        && typeof candidate === "object"
+        && ("senderUid" in candidate || "msgId" in candidate)
+    ) {
+        return candidate;
     }
     return null;
 }
@@ -347,56 +393,302 @@ function stripAutoReplyAtItems(items: unknown[]): unknown[] {
     return out;
 }
 
-function summarizeMessagePreview(
-    msg: MsgRecordLike | null | undefined,
-): string {
-    const elements = msg?.elements;
-    if (!Array.isArray(elements) || elements.length === 0)
-        return "";
+const IMAGE_FILE_NAME_RE = /\.(?:png|jpe?g|gif|webp|bmp|avif|svg)$/i;
 
-    const parts: string[] = [];
-    for (const el of elements) {
-        if (!el || typeof el !== "object")
+function toPreviewImgUrl(rawPathOrUrl: unknown): string {
+    if (typeof rawPathOrUrl !== "string") {
+        return "";
+    }
+    const trimmed = rawPathOrUrl.trim();
+    if (!trimmed) {
+        return "";
+    }
+    if (/^(?:appimg|app|blob|data|https?):/i.test(trimmed)) {
+        return trimmed;
+    }
+    if (trimmed.startsWith("/gchatpic_new/")) {
+        return `https://gchat.qpic.cn${trimmed}`;
+    }
+    if (trimmed.startsWith("//")) {
+        return `https:${trimmed}`;
+    }
+    if (/^[a-z]:[\\/]/i.test(trimmed) || trimmed.startsWith("/")) {
+        return toAppImgUrl(trimmed);
+    }
+    return "";
+}
+
+function collectThumbMapUrls(rawThumbMap: unknown): string[] {
+    if (!rawThumbMap || typeof rawThumbMap !== "object") {
+        return [];
+    }
+    const entries: Array<{ size: number; url: string }> = [];
+    const pairs: Array<[unknown, unknown]> = rawThumbMap instanceof Map
+        ? [
+                ...rawThumbMap.entries(),
+            ]
+        : Object.entries(rawThumbMap as Record<string, unknown>);
+
+    for (const [k, v] of pairs) {
+        const url = toPreviewImgUrl(v);
+        if (!url) {
             continue;
-        if (el.textElement?.content) {
-            parts.push(el.textElement.content.replaceAll(/\s+/g, " ").trim());
         }
-        else if (el.picElement) {
-            parts.push("[图片]");
+        const num = Number(k);
+        entries.push({
+            size: Number.isFinite(num)
+                ? num
+                : 0,
+            url,
+        });
+    }
+    entries.sort((a, b) => b.size - a.size);
+    return entries.map(it => it.url);
+}
+
+function formatVideoDuration(rawSeconds: unknown): string {
+    const sec = Number(rawSeconds);
+    if (!Number.isFinite(sec) || sec <= 0) {
+        return "";
+    }
+    const total = Math.round(sec);
+    const mins = Math.floor(total / 60);
+    const rem = total % 60;
+    return `${mins}:${String(rem).padStart(2, "0")}`;
+}
+
+function findLiveMessageContainer(
+    msgId: string,
+    recentContainer: HTMLElement | null,
+): HTMLElement | null {
+    if (recentContainer?.isConnected) {
+        if (!msgId) {
+            return recentContainer;
         }
-        else if (el.marketFaceElement) {
-            parts.push(el.marketFaceElement.faceName || "[商城表情]");
+        const recentMsg = extractMsgRecordLight(recentContainer);
+        const recentId = normalizeId(recentMsg?.msgId);
+        if (!recentId || recentId === msgId) {
+            return recentContainer;
         }
-        else if (el.faceElement) {
-            parts.push(el.faceElement.faceText || "[表情]");
+    }
+    if (!msgId) {
+        return null;
+    }
+    const byListItem = document.getElementById(msgId);
+    if (!byListItem) {
+        return null;
+    }
+    return byListItem.classList.contains("message-container")
+        ? byListItem
+        : byListItem.querySelector<HTMLElement>(".message-container");
+}
+
+function collectDomMediaSources(containerEl: HTMLElement | null): string[] {
+    if (!containerEl?.isConnected) {
+        return [];
+    }
+    const contentRoot
+        = containerEl.querySelector<HTMLElement>(".message-content__wrapper")
+            ?? containerEl;
+    const urls: string[] = [];
+
+    const imgs = contentRoot.querySelectorAll<HTMLImageElement>("img");
+    for (const img of imgs) {
+        if (
+            img.closest(".avatar-span, .reply-element, .message-tips, .reaction-panel")
+            || img.classList.contains("cu-avatar-pendant")
+        ) {
+            continue;
         }
-        else if (el.fileElement) {
-            parts.push(
-                el.fileElement.fileName
-                    ? `[文件] ${el.fileElement.fileName}`
-                    : "[文件]",
-            );
+        const w = img.naturalWidth || img.width || img.clientWidth;
+        const h = img.naturalHeight || img.height || img.clientHeight;
+        if (w > 0 && h > 0 && w <= 28 && h <= 28) {
+            continue;
         }
-        else if (el.videoElement) {
-            parts.push("[视频]");
-        }
-        else if (el.pttElement) {
-            parts.push("[语音]");
-        }
-        else if (el.multiForwardMsgElement) {
-            parts.push("[合并转发]");
-        }
-        else if (el.arkElement) {
-            parts.push("[卡片消息]");
+        const src = toPreviewImgUrl(img.currentSrc || img.getAttribute("src") || img.src);
+        if (src && !urls.includes(src)) {
+            urls.push(src);
         }
     }
 
+    const videos = contentRoot.querySelectorAll<HTMLVideoElement>("video[poster]");
+    for (const video of videos) {
+        if (video.closest(".reply-element")) {
+            continue;
+        }
+        const poster = toPreviewImgUrl(video.getAttribute("poster") || video.poster);
+        if (poster && !urls.includes(poster)) {
+            urls.push(poster);
+        }
+    }
+
+    return urls;
+}
+
+function truncatePreviewText(parts: string[]): string {
     const joined = parts.filter(Boolean).join(" ").trim();
-    if (!joined)
+    if (!joined) {
         return "";
-    return joined.length > 56
-        ? `${joined.slice(0, 56)}...`
+    }
+    return joined.length > 96
+        ? `${joined.slice(0, 96)}...`
         : joined;
+}
+
+function buildMessageConfirmPreview(
+    msg: MsgRecordLike | null | undefined,
+    recentContainer: HTMLElement | null,
+): {
+    preview: string;
+    fallbackPreview: string;
+    mediaItems: ConfirmDialogMediaItem[];
+} {
+    const rawElements = msg?.elements;
+    if (!Array.isArray(rawElements) || rawElements.length === 0) {
+        return { preview: "", fallbackPreview: "", mediaItems: [] };
+    }
+
+    const msgId = normalizeId(msg?.msgId);
+    const liveContainer = findLiveMessageContainer(msgId, recentContainer);
+    const domMediaSrcs = collectDomMediaSources(liveContainer);
+    let domCursor = 0;
+
+    const takeDomMedia = (): string =>
+        domCursor < domMediaSrcs.length
+            ? domMediaSrcs[domCursor++]
+            : "";
+    const uniqueUrls = (items: string[]): string[] =>
+        [
+            ...new Set(items.filter(Boolean)),
+        ];
+
+    const fullParts: string[] = [];
+    const captionParts: string[] = [];
+    const mediaItems: ConfirmDialogMediaItem[] = [];
+
+    for (const rawEl of rawElements) {
+        const el = unwrapVueRaw(rawEl);
+        if (!el || typeof el !== "object")
+            continue;
+
+        if (el.textElement?.content) {
+            const text = el.textElement.content.replaceAll(/\s+/g, " ").trim();
+            if (text) {
+                fullParts.push(text);
+                captionParts.push(text);
+            }
+        }
+        else if (el.picElement) {
+            fullParts.push("[图片]");
+            const pic = unwrapVueRaw(el.picElement);
+            const unique = uniqueUrls([
+                takeDomMedia(),
+                ...collectThumbMapUrls(pic.thumbPath),
+                toPreviewImgUrl(pic.sourcePath),
+                toPreviewImgUrl(pic.originImageUrl),
+            ]);
+            if (unique.length > 0) {
+                mediaItems.push({
+                    kind: Number(pic.picSubType) === 1
+                        ? "sticker"
+                        : "image",
+                    src: unique[0],
+                    fallbackSrcs: unique.slice(1),
+                });
+            }
+        }
+        else if (el.marketFaceElement) {
+            const mf = unwrapVueRaw(el.marketFaceElement);
+            fullParts.push(mf.faceName || "[商城表情]");
+            const unique = uniqueUrls([
+                takeDomMedia(),
+                toPreviewImgUrl(mf.dynamicFacePath),
+                toPreviewImgUrl(mf.staticFacePath),
+            ]);
+            if (unique.length > 0) {
+                mediaItems.push({
+                    kind: "sticker",
+                    src: unique[0],
+                    fallbackSrcs: unique.slice(1),
+                });
+            }
+        }
+        else if (el.videoElement) {
+            const vid = unwrapVueRaw(el.videoElement);
+            const fileName = typeof vid.fileName === "string"
+                ? vid.fileName.trim()
+                : "";
+            const label = fileName
+                ? `[视频] ${fileName}`
+                : "[视频]";
+            fullParts.push(label);
+            const unique = uniqueUrls([
+                takeDomMedia(),
+                ...collectThumbMapUrls(vid.thumbPath),
+            ]);
+            if (unique.length > 0) {
+                mediaItems.push({
+                    kind: "video",
+                    src: unique[0],
+                    fallbackSrcs: unique.slice(1),
+                    badgeText: formatVideoDuration(vid.fileTime),
+                });
+            }
+            else {
+                captionParts.push(label);
+            }
+        }
+        else if (el.faceElement) {
+            const faceLabel = el.faceElement.faceText || "[表情]";
+            fullParts.push(faceLabel);
+            captionParts.push(faceLabel);
+        }
+        else if (el.fileElement) {
+            const fe = unwrapVueRaw(el.fileElement);
+            const fileName = fe.fileName?.trim() || "";
+            const label = fileName
+                ? `[文件] ${fileName}`
+                : "[文件]";
+            fullParts.push(label);
+            captionParts.push(label);
+            if (fileName && IMAGE_FILE_NAME_RE.test(fileName)) {
+                const candidates = uniqueUrls([
+                    ...collectThumbMapUrls(fe.picThumbPath),
+                    toPreviewImgUrl(fe.filePath),
+                ]);
+                if (candidates.length > 0) {
+                    mediaItems.push({
+                        kind: "image",
+                        src: candidates[0],
+                        fallbackSrcs: candidates.slice(1),
+                    });
+                }
+            }
+        }
+        else if (el.pttElement) {
+            fullParts.push("[语音]");
+            captionParts.push("[语音]");
+        }
+        else if (el.multiForwardMsgElement) {
+            fullParts.push("[合并转发]");
+            captionParts.push("[合并转发]");
+        }
+        else if (el.arkElement) {
+            fullParts.push("[卡片消息]");
+            captionParts.push("[卡片消息]");
+        }
+    }
+
+    const fallbackPreview = truncatePreviewText(fullParts);
+    const preview = mediaItems.length > 0
+        ? truncatePreviewText(captionParts)
+        : fallbackPreview;
+
+    return {
+        preview,
+        fallbackPreview,
+        mediaItems,
+    };
 }
 
 function buildTumblerSpringKeyframes(direction: 1 | -1): Keyframe[] {
@@ -442,6 +734,14 @@ const RIGHT_TUMBLER_FRAMES = buildTumblerSpringKeyframes(1);
 
 function playTumblerSpringAnimation(avatarSpan: HTMLElement): void {
     const target = avatarSpan as AnimatedAvatarElement;
+    const now = Date.now();
+    if (
+        typeof target.__cuLastPokeAt === "number"
+        && now - target.__cuLastPokeAt < POKE_ELEMENT_COOLDOWN_MS
+    ) {
+        return;
+    }
+    target.__cuLastPokeAt = now;
     target.__cuPokeAnimation?.cancel();
 
     const isRightAligned = Boolean(
@@ -503,9 +803,11 @@ export class ChatInteractionFeature implements RendererFeature {
     private lastPointerBtnEl: HTMLElement | null = null;
     private lastPointerAt = 0;
 
-    private lastContextAvatarEl: HTMLElement | null = null;
-    private lastContextAvatarAt = 0;
-    private readonly recentPokeAnimByTarget = new Map<string, number>();
+    private lastOperatedAvatarEl: HTMLElement | null = null;
+    private lastOperatedAvatarAt = 0;
+    private lastContextMsgContainerEl: HTMLElement | null = null;
+    private lastContextMsgAt = 0;
+    private readonly recentOutgoingPokes: OutgoingPokeMemory[] = [];
 
     installHooks(): void {
         if (this.hooked || this.disposed)
@@ -521,6 +823,7 @@ export class ChatInteractionFeature implements RendererFeature {
     init(initialConfig: CloverUtilsConfig): void {
         this.disposed = false;
         this.config = { ...initialConfig.chatInteraction };
+        ensurePlusOneSvgIcon();
         this.installHooks();
         this.ensureStyle();
         this.installPassiveStoreWatchers();
@@ -549,7 +852,10 @@ export class ChatInteractionFeature implements RendererFeature {
 
         this.styleHandle?.();
         this.styleHandle = null;
-        this.recentPokeAnimByTarget.clear();
+        removePlusOneSvgIcon();
+        this.recentOutgoingPokes.length = 0;
+        this.lastOperatedAvatarEl = null;
+        this.lastContextMsgContainerEl = null;
     }
 
     private ensureStyle(): void {
@@ -591,22 +897,40 @@ export class ChatInteractionFeature implements RendererFeature {
     }
 
     private installDomTrackers(): void {
+        const recordAvatarFromTarget = (target: Element | null): void => {
+            const avatarSpan
+                = target?.closest<HTMLElement>(".message-container .avatar-span") ?? null;
+            if (avatarSpan) {
+                this.lastOperatedAvatarEl = avatarSpan;
+                this.lastOperatedAvatarAt = Date.now();
+            }
+        };
+
         const onContextMenu = (ev: MouseEvent): void => {
             const target = ev.target instanceof Element
                 ? ev.target
                 : null;
-            const avatarSpan
-                = target?.closest<HTMLElement>(".message-container .avatar-span") ?? null;
-            if (avatarSpan) {
-                this.lastContextAvatarEl = avatarSpan;
-                this.lastContextAvatarAt = Date.now();
+            recordAvatarFromTarget(target);
+            const msgContainer
+                = target?.closest<HTMLElement>(".message-container") ?? null;
+            if (msgContainer) {
+                this.lastContextMsgContainerEl = msgContainer;
+                this.lastContextMsgAt = Date.now();
             }
+        };
+
+        const onDblClick = (ev: MouseEvent): void => {
+            const target = ev.target instanceof Element
+                ? ev.target
+                : null;
+            recordAvatarFromTarget(target);
         };
 
         const onPointerDown = (ev: PointerEvent): void => {
             const target = ev.target instanceof Element
                 ? ev.target
                 : null;
+            recordAvatarFromTarget(target);
             const btn
                 = target?.closest<HTMLElement>(
                     "[aria-label*=\"窗口抖动\"], [title*=\"窗口抖动\"], .bar-icon, button",
@@ -618,9 +942,11 @@ export class ChatInteractionFeature implements RendererFeature {
         };
 
         document.addEventListener("contextmenu", onContextMenu, true);
+        document.addEventListener("dblclick", onDblClick, true);
         document.addEventListener("pointerdown", onPointerDown, true);
         this.cleanups.push(() => {
             document.removeEventListener("contextmenu", onContextMenu, true);
+            document.removeEventListener("dblclick", onDblClick, true);
             document.removeEventListener("pointerdown", onPointerDown, true);
         });
     }
@@ -796,6 +1122,10 @@ export class ChatInteractionFeature implements RendererFeature {
             && (msgRecord?.chatType === undefined || Number(msgRecord.chatType) === 2);
 
         const readSelfUid = (): string => this.getSelfUid();
+        const getRecentContextContainer = (): HTMLElement | null =>
+            Date.now() - this.lastContextMsgAt <= CLICK_MEMORY_TTL_MS
+                ? this.lastContextMsgContainerEl
+                : null;
 
         this.cleanups.push(
             webpack.patchProto<unknown, [MsgRecordLike], Promise<unknown>>(
@@ -808,15 +1138,20 @@ export class ChatInteractionFeature implements RendererFeature {
                         this: unknown,
                         msgRecord: MsgRecordLike,
                     ): Promise<unknown> {
-                        if (shouldConfirmRecall(msgRecord)) {
+                        const rawMsg = unwrapVueRaw(msgRecord);
+                        if (shouldConfirmRecall(rawMsg)) {
                             const selfUid = readSelfUid();
-                            const senderUid = normalizeId(msgRecord?.senderUid);
+                            const senderUid = normalizeId(rawMsg?.senderUid);
                             const isOtherMember = Boolean(
                                 selfUid && senderUid && senderUid !== selfUid,
                             );
                             const senderName = String(
-                                msgRecord?.sendMemberName || msgRecord?.sendNickName || "",
+                                rawMsg?.sendMemberName || rawMsg?.sendNickName || "",
                             ).trim();
+                            const previewData = buildMessageConfirmPreview(
+                                rawMsg,
+                                getRecentContextContainer(),
+                            );
 
                             const confirmed = await showConfirmDialog({
                                 title: isOtherMember ? "撤回成员消息" : "撤回群消息",
@@ -827,7 +1162,9 @@ export class ChatInteractionFeature implements RendererFeature {
                                             : ""
                                     }的这条消息吗？`
                                     : "确定撤回这条群消息吗？",
-                                preview: summarizeMessagePreview(msgRecord),
+                                preview: previewData.preview,
+                                fallbackPreview: previewData.fallbackPreview,
+                                mediaItems: previewData.mediaItems,
                                 confirmText: "确定撤回",
                                 danger: true,
                             });
@@ -841,50 +1178,56 @@ export class ChatInteractionFeature implements RendererFeature {
         );
 
         const wrapSetEssenceMenuItem = (item: unknown): Cleanup | null => {
-            if (!item || typeof item !== "object")
+            const rawItem = unwrapVueRaw(item);
+            if (!rawItem || typeof rawItem !== "object")
                 return null;
-            const candidate = item as ContextMenuItemLike;
-            if (
-                candidate.text !== "设为精华"
-                || typeof candidate.handler !== "function"
-            ) {
+            const candidate = rawItem as ContextMenuItemLike;
+            if (candidate.text !== "设为精华")
                 return null;
-            }
 
+            const prevOwnDesc = Object.getOwnPropertyDescriptor(
+                candidate,
+                "handler",
+            );
             const proto = Object.getPrototypeOf(
                 candidate,
             ) as ContextMenuItemLike | null;
-            const host
-                = proto
-                    && proto !== Object.prototype
-                    && typeof proto.handler === "function"
-                    ? proto
-                    : candidate;
-            const origHandler = host.handler;
-            if (
-                typeof origHandler !== "function"
-                || (origHandler as { __cuEssencePatched?: boolean }).__cuEssencePatched
-            ) {
-                return null;
-            }
+            const hasProtoOwn
+                = Boolean(proto && proto !== Object.prototype && Object.hasOwn(proto, "handler"));
+            const prevProtoDesc = hasProtoOwn && proto
+                ? Object.getOwnPropertyDescriptor(proto, "handler")
+                : undefined;
 
-            const wrapped = async function (
+            const currentHandler = candidate.handler;
+            if (typeof currentHandler !== "function")
+                return null;
+
+            const origHandler = currentHandler.__cuEssenceRawHandler ?? currentHandler;
+
+            const wrapped: ContextMenuHandlerFn = async function (
                 this: ContextMenuItemLike,
                 msgRecord: MsgRecordLike,
                 element?: MsgElementLike,
                 opts?: ContextMenuOptionsArgLike,
                 ...rest: unknown[]
             ): Promise<unknown> {
-                if (shouldConfirmEssence(msgRecord)) {
+                const rawMsg = unwrapVueRaw(msgRecord);
+                if (shouldConfirmEssence(rawMsg)) {
                     const senderName = String(
-                        msgRecord?.sendMemberName || msgRecord?.sendNickName || "",
+                        rawMsg?.sendMemberName || rawMsg?.sendNickName || "",
                     ).trim();
+                    const previewData = buildMessageConfirmPreview(
+                        rawMsg,
+                        getRecentContextContainer(),
+                    );
                     const confirmed = await showConfirmDialog({
                         title: "设为群精华",
                         message: senderName
                             ? `确定将「${senderName}」的消息设为群精华吗？`
                             : "确定将这条消息设为群精华吗？",
-                        preview: summarizeMessagePreview(msgRecord),
+                        preview: previewData.preview,
+                        fallbackPreview: previewData.fallbackPreview,
+                        mediaItems: previewData.mediaItems,
                         confirmText: "设为精华",
                         danger: false,
                     });
@@ -894,12 +1237,34 @@ export class ChatInteractionFeature implements RendererFeature {
                 }
                 return origHandler.call(this, msgRecord, element, opts, ...rest);
             };
-            (wrapped as { __cuEssencePatched?: boolean }).__cuEssencePatched = true;
-            host.handler = wrapped;
+            wrapped.__cuEssenceRawHandler = origHandler;
+
+            Object.defineProperty(candidate, "handler", {
+                configurable: true,
+                enumerable: false,
+                writable: true,
+                value: wrapped,
+            });
+            if (hasProtoOwn && proto) {
+                Object.defineProperty(proto, "handler", {
+                    configurable: true,
+                    enumerable: prevProtoDesc?.enumerable ?? false,
+                    writable: true,
+                    value: wrapped,
+                });
+            }
 
             return () => {
-                if (host.handler === wrapped) {
-                    host.handler = origHandler;
+                if (candidate.handler === wrapped) {
+                    if (prevOwnDesc) {
+                        Object.defineProperty(candidate, "handler", prevOwnDesc);
+                    }
+                    else {
+                        Reflect.deleteProperty(candidate, "handler");
+                    }
+                }
+                if (hasProtoOwn && proto && proto.handler === wrapped && prevProtoDesc) {
+                    Object.defineProperty(proto, "handler", prevProtoDesc);
                 }
             };
         };
@@ -954,13 +1319,15 @@ export class ChatInteractionFeature implements RendererFeature {
                             ),
                         )
                     ) {
+                        ensurePlusOneSvgIcon();
                         const plusOneItem: ContextMenuItemLike = {
                             type: 1,
                             text: "+1",
-                            icon: "add",
+                            icon: PLUS_ONE_ICON_NAME,
                             when(ctx: ContextMenuContextLike): boolean {
                                 if (!isPlusOneEnabled() || ctx?.sense !== "aio")
                                     return false;
+                                ensurePlusOneSvgIcon();
                                 const msg = unwrapVueRaw(ctx.msgRecord);
                                 if (!msg || Boolean(msg.__cloverRecalled))
                                     return false;
@@ -1037,13 +1404,29 @@ export class ChatInteractionFeature implements RendererFeature {
         const isPokeSpringActive = (): boolean =>
             !this.disposed && this.config.pokeAvatarSpring;
         const triggerPokeAnim = (params: PokeSendParamsLike): void => {
-            this.animateAvatarsForPoke({
-                chatType: params?.chatType,
-                peerUid: normalizeId(params?.peerUid),
-                targetUid: normalizeId(params?.targetUid),
-                targetUin: normalizeId(params?.targetUin),
-                preferClickedAvatar: true,
+            const curAio = this.aioStore?.curAioData;
+            const chatType = Number(params?.chatType ?? curAio?.chatType ?? 0);
+            const peerUid
+                = normalizeId(params?.peerUid) || normalizeId(curAio?.header?.uid);
+            const targetUid = normalizeId(params?.targetUid);
+            const targetUin = normalizeId(params?.targetUin);
+
+            const animated = this.animateSingleAvatarForPoke({
+                chatType,
+                peerUid,
+                targetUid,
+                targetUin,
+                preferOperatedAvatar: true,
             });
+            if (animated) {
+                this.recordOutgoingPoke({
+                    timestamp: Date.now(),
+                    chatType,
+                    peerUid,
+                    targetUid,
+                    targetUin,
+                });
+            }
         };
 
         this.cleanups.push(
@@ -1103,77 +1486,186 @@ export class ChatInteractionFeature implements RendererFeature {
         }
     }
 
+    private recordOutgoingPoke(entry: OutgoingPokeMemory): void {
+        const now = entry.timestamp;
+        for (let i = this.recentOutgoingPokes.length - 1; i >= 0; i--) {
+            if (now - this.recentOutgoingPokes[i].timestamp > LOCAL_POKE_ECHO_SUPPRESS_MS) {
+                this.recentOutgoingPokes.splice(i, 1);
+            }
+        }
+        this.recentOutgoingPokes.push(entry);
+    }
+
+    private consumeMatchingOutgoingPoke(opts: {
+        chatType: number;
+        peerUid: string;
+        targetUid: string;
+        targetUin: string;
+    }): boolean {
+        const now = Date.now();
+        for (let i = 0; i < this.recentOutgoingPokes.length; i++) {
+            const item = this.recentOutgoingPokes[i];
+            if (now - item.timestamp > LOCAL_POKE_ECHO_SUPPRESS_MS) {
+                this.recentOutgoingPokes.splice(i, 1);
+                i -= 1;
+                continue;
+            }
+            if (item.chatType && opts.chatType && item.chatType !== opts.chatType) {
+                continue;
+            }
+            if (item.peerUid && opts.peerUid && item.peerUid !== opts.peerUid) {
+                continue;
+            }
+            const uidConflict = Boolean(
+                item.targetUid && opts.targetUid && item.targetUid !== opts.targetUid,
+            );
+            const uinConflict = Boolean(
+                item.targetUin && opts.targetUin && item.targetUin !== opts.targetUin,
+            );
+            if (uidConflict || uinConflict) {
+                continue;
+            }
+            this.recentOutgoingPokes.splice(i, 1);
+            return true;
+        }
+        return false;
+    }
+
+    private isActivePrivateConversationMatching(
+        curPeerUid: string,
+        curPeerUin: string,
+        evPeerUid: string,
+        expectedPeerUin: string,
+    ): boolean {
+        if (evPeerUid && curPeerUid) {
+            return curPeerUid === evPeerUid;
+        }
+        if (curPeerUin && expectedPeerUin) {
+            return curPeerUin === expectedPeerUin;
+        }
+        if (!expectedPeerUin) {
+            return false;
+        }
+        const firstMsg = extractMsgRecordLight(
+            document.querySelector(".message-container"),
+        );
+        return Boolean(
+            firstMsg
+            && Number(firstMsg.chatType) === 1
+            && normalizeId(firstMsg.peerUin) === expectedPeerUin,
+        );
+    }
+
     private handleRemotePokeEvent(ev: PokeStreamEvent): void {
+        if (document.visibilityState === "hidden") {
+            return;
+        }
+
         const curAio = this.aioStore?.curAioData;
         const curChatType = Number(curAio?.chatType ?? 0);
+        const expectedChatType = ev.isGroup ? 2 : 1;
+        if (curChatType !== expectedChatType) {
+            return;
+        }
+
         const curPeerUid = normalizeId(curAio?.header?.uid);
         const curPeerUin = normalizeId(curAio?.header?.uin);
+        const selfUin = this.getSelfUin();
+        const selfUid = this.getSelfUid();
+        const senderUin = normalizeId(ev.senderUin);
+        const targetUin = normalizeId(ev.targetUin);
+        const evPeerUid = normalizeId(ev.peerUid);
 
         if (ev.isGroup) {
+            const groupId = normalizeId(ev.groupId);
+            if (!groupId) {
+                return;
+            }
+            if (curPeerUid !== groupId && curPeerUin !== groupId) {
+                return;
+            }
+        }
+        else {
+            if (selfUin && senderUin !== selfUin && targetUin !== selfUin) {
+                return;
+            }
+            const expectedPeerUin = selfUin && senderUin === selfUin
+                ? targetUin
+                : senderUin;
             if (
-                curChatType === 2
-                && curPeerUid
-                && ev.groupId
-                && curPeerUid !== ev.groupId
+                !this.isActivePrivateConversationMatching(
+                    curPeerUid,
+                    curPeerUin,
+                    evPeerUid,
+                    expectedPeerUin,
+                )
             ) {
                 return;
             }
         }
-        else if (curChatType === 1 && curPeerUin) {
-            if (curPeerUin !== ev.senderUin && curPeerUin !== ev.targetUin) {
+
+        const targetUid
+            = normalizeId(ev.targetUid)
+                || (selfUin && targetUin === selfUin
+                    ? selfUid
+                    : "");
+        const resolvedPeerUid = ev.isGroup
+            ? normalizeId(ev.groupId)
+            : evPeerUid || curPeerUid;
+
+        if (!selfUin || senderUin === selfUin) {
+            if (
+                this.consumeMatchingOutgoingPoke({
+                    chatType: expectedChatType,
+                    peerUid: resolvedPeerUid,
+                    targetUid,
+                    targetUin,
+                })
+            ) {
                 return;
             }
         }
 
-        const selfUin = this.getSelfUin();
-        const selfUid = this.getSelfUid();
-        const targetUid = selfUin && ev.targetUin === selfUin
-            ? selfUid
-            : "";
-
-        this.animateAvatarsForPoke({
-            chatType: ev.isGroup ? 2 : 1,
-            peerUid: ev.isGroup
-                ? normalizeId(ev.groupId)
-                : "",
+        this.animateSingleAvatarForPoke({
+            chatType: expectedChatType,
+            peerUid: resolvedPeerUid,
             targetUid,
-            targetUin: normalizeId(ev.targetUin),
-            preferClickedAvatar: false,
+            targetUin,
+            preferOperatedAvatar: false,
         });
     }
 
-    private animateAvatarsForPoke(opts: {
-        chatType?: number;
+    private animateSingleAvatarForPoke(opts: {
+        chatType: number;
         peerUid: string;
         targetUid: string;
         targetUin: string;
-        preferClickedAvatar: boolean;
-    }): void {
-        const dedupeKey = `${opts.peerUid}:${opts.targetUid || opts.targetUin}`;
+        preferOperatedAvatar: boolean;
+    }): boolean {
         const now = Date.now();
-        const prevAt = this.recentPokeAnimByTarget.get(dedupeKey) ?? 0;
-        if (now - prevAt < POKE_DEDUPE_MS) {
-            return;
-        }
-
-        const matchedAvatars = new Set<HTMLElement>();
 
         if (
-            opts.preferClickedAvatar
-            && this.lastContextAvatarEl?.isConnected
-            && now - this.lastContextAvatarAt <= CLICK_MEMORY_TTL_MS
+            opts.preferOperatedAvatar
+            && this.lastOperatedAvatarEl?.isConnected
+            && now - this.lastOperatedAvatarAt <= CLICK_MEMORY_TTL_MS
         ) {
             const container
-                = this.lastContextAvatarEl.closest<HTMLElement>(".message-container");
+                = this.lastOperatedAvatarEl.closest<HTMLElement>(".message-container");
             const msg = extractMsgRecordLight(container);
-            const clickedUid = normalizeId(msg?.senderUid);
-            const clickedUin = normalizeId(msg?.senderUin);
-            const matchesTarget
-                = (!opts.targetUid && !opts.targetUin)
-                    || (opts.targetUid && (!clickedUid || clickedUid === opts.targetUid))
-                    || (opts.targetUin && (!clickedUin || clickedUin === opts.targetUin));
-            if (matchesTarget) {
-                matchedAvatars.add(this.lastContextAvatarEl);
+            const clickedPeerUid = normalizeId(msg?.peerUid);
+            const peerOk
+                = !opts.peerUid || !clickedPeerUid || clickedPeerUid === opts.peerUid;
+            if (peerOk) {
+                const clickedUid = normalizeId(msg?.senderUid);
+                const clickedUin = normalizeId(msg?.senderUin);
+                const matchesTarget
+                    = (!opts.targetUid && !opts.targetUin)
+                        || (opts.targetUid && (!clickedUid || clickedUid === opts.targetUid))
+                        || (opts.targetUin && (!clickedUin || clickedUin === opts.targetUin));
+                if (matchesTarget) {
+                    playTumblerSpringAnimation(this.lastOperatedAvatarEl);
+                    return true;
+                }
             }
         }
 
@@ -1183,6 +1675,9 @@ export class ChatInteractionFeature implements RendererFeature {
             (opts.targetUid && selfUid && opts.targetUid === selfUid)
             || (opts.targetUin && selfUin && opts.targetUin === selfUin),
         );
+
+        let bestAvatar: HTMLElement | null = null;
+        let bestTop = -Infinity;
 
         const containers
             = document.querySelectorAll<HTMLElement>(".message-container");
@@ -1194,6 +1689,9 @@ export class ChatInteractionFeature implements RendererFeature {
                 continue;
 
             const msg = extractMsgRecordLight(container);
+            if (opts.chatType && msg?.chatType && Number(msg.chatType) !== opts.chatType) {
+                continue;
+            }
             if (
                 opts.peerUid
                 && msg?.peerUid
@@ -1218,30 +1716,25 @@ export class ChatInteractionFeature implements RendererFeature {
             else if (isTargetingSelf && isSelfDom) {
                 matched = true;
             }
-            else if (opts.chatType === 1 && !isTargetingSelf && !isSelfDom) {
+            else if (opts.chatType === 1 && !isTargetingSelf && !isSelfDom && (opts.targetUid || opts.targetUin)) {
                 matched = true;
             }
 
             if (matched) {
-                matchedAvatars.add(avatarSpan);
-            }
-        }
-
-        if (matchedAvatars.size === 0)
-            return;
-
-        this.recentPokeAnimByTarget.set(dedupeKey, now);
-        if (this.recentPokeAnimByTarget.size > 128) {
-            for (const [k, ts] of this.recentPokeAnimByTarget.entries()) {
-                if (now - ts > 10_000) {
-                    this.recentPokeAnimByTarget.delete(k);
+                const top = avatarSpan.getBoundingClientRect().top;
+                if (top >= bestTop) {
+                    bestTop = top;
+                    bestAvatar = avatarSpan;
                 }
             }
         }
 
-        for (const avatarEl of matchedAvatars) {
-            playTumblerSpringAnimation(avatarEl);
+        if (!bestAvatar) {
+            return false;
         }
+
+        playTumblerSpringAnimation(bestAvatar);
+        return true;
     }
 
     private async repeatMessagePlusOne(

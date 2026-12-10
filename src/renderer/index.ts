@@ -5,20 +5,28 @@ import { page } from "clover:renderer";
 import { DEFAULT_CONFIG, PLUGIN_NAME } from "../shared";
 import { cloverUtilsApi, rendererLog } from "./bridge-client";
 import { AntiRecallRendererFeature } from "./features/anti-recall";
+import { ArkDirectLinkFeature } from "./features/ark-direct-link";
+import { AvatarPendantRendererFeature } from "./features/avatar-pendant";
 import { ChatInteractionFeature } from "./features/chat-interaction";
 import { CjkSpacingFeature } from "./features/cjk-spacing";
 import { MarkdownRenderFeature } from "./features/markdown-render";
 import { ReactionEmojisFeature } from "./features/reaction-emojis";
+import { UpdateUiBlockerFeature } from "./features/update-ui-blocker";
 import { registerCloverUtilsSettingsPage } from "./ui/settings-page";
 
 function createRendererFeatures(
     reactionEmojis: ReactionEmojisFeature,
     chatInteraction: ChatInteractionFeature,
+    arkDirectLink: ArkDirectLinkFeature,
+    updateUiBlocker: UpdateUiBlockerFeature,
 ): RendererFeature[] {
     return [
         reactionEmojis,
         chatInteraction,
+        arkDirectLink,
+        updateUiBlocker,
         new AntiRecallRendererFeature(),
+        new AvatarPendantRendererFeature(),
         new MarkdownRenderFeature(),
         new CjkSpacingFeature(),
     ];
@@ -59,7 +67,18 @@ export function initRenderer(): () => void {
     const chatInteraction = new ChatInteractionFeature();
     chatInteraction.installHooks();
 
-    const features = createRendererFeatures(reactionEmojis, chatInteraction);
+    const arkDirectLink = new ArkDirectLinkFeature();
+    arkDirectLink.installHooks();
+
+    const updateUiBlocker = new UpdateUiBlockerFeature();
+    updateUiBlocker.installHooks();
+
+    const features = createRendererFeatures(
+        reactionEmojis,
+        chatInteraction,
+        arkDirectLink,
+        updateUiBlocker,
+    );
     let currentConfig: CloverUtilsConfig = structuredClone(DEFAULT_CONFIG);
     let initialized = false;
     let disposed = false;
@@ -75,6 +94,8 @@ export function initRenderer(): () => void {
         if (!initialized) {
             reactionEmojis.dispose();
             chatInteraction.dispose();
+            arkDirectLink.dispose();
+            updateUiBlocker.dispose();
             return;
         }
         for (const feature of features.toReversed()) {
@@ -98,6 +119,8 @@ export function initRenderer(): () => void {
         ) {
             reactionEmojis.dispose();
             chatInteraction.dispose();
+            arkDirectLink.dispose();
+            updateUiBlocker.dispose();
             return;
         }
 

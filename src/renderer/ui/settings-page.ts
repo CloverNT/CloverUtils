@@ -38,7 +38,7 @@ export function registerCloverUtilsSettingsPage(): () => void {
         plugin: PLUGIN_NAME,
         title: PLUGIN_NAME,
         description:
-      "提供消息防撤回、隐藏表情显示、消息回应扩展、Markdown 渲染、自动回戳与中英文混排优化",
+      "提供消息防撤回、链接直开、卡片转直链、头像挂件显示、原图预缓存、表情扩展与 Markdown 渲染",
         placement: "panel",
         order: 10,
         async render(container) {
@@ -83,6 +83,7 @@ export function registerCloverUtilsSettingsPage(): () => void {
             function renderContent(): void {
                 const ar = cfg.antiRecall;
                 const ci = cfg.chatInteraction;
+                const enh = cfg.enhancement;
                 const he = cfg.hiddenEmojis;
                 const re = cfg.reactionEmojis;
                 const md = cfg.markdown;
@@ -133,6 +134,12 @@ export function registerCloverUtilsSettingsPage(): () => void {
                         createValueRow(
                             "表情面板",
                             stats?.lastEmojiPatchSummary || "等待加载",
+                        ),
+                        createValueRow(
+                            "原图预缓存",
+                            stats && stats.preCachedImageCount > 0
+                                ? `本次已缓存 ${stats.preCachedImageCount} 张原图`
+                                : "暂无记录",
                         ),
                     ],
                     {
@@ -279,6 +286,64 @@ export function registerCloverUtilsSettingsPage(): () => void {
                     ),
                 ]);
                 nodes.push(chatInteractionGroup);
+
+                const enhancementGroup = createGroup("客户端增强", [
+                    createToggleRow(
+                        "禁止链接跳转中间页",
+                        "跳过链接安全检查中间页并直接打开目标网页",
+                        enh.bypassUrlCheck,
+                        v =>
+                            void applyPatch({
+                                enhancement: { bypassUrlCheck: v },
+                            }),
+                    ),
+                    createToggleRow(
+                        "卡片转直链",
+                        "点击小程序与分享卡片时直接使用系统浏览器打开原始网页链接",
+                        enh.arkDirectLink,
+                        v =>
+                            void applyPatch({
+                                enhancement: { arkDirectLink: v },
+                            }),
+                    ),
+                    createToggleRow(
+                        "禁止检查更新",
+                        "拦截客户端热更新配置拉取与版本更新通知推送",
+                        enh.disableUpdateCheck,
+                        v =>
+                            void applyPatch({
+                                enhancement: { disableUpdateCheck: v },
+                            }),
+                    ),
+                    createToggleRow(
+                        "提前缓存图片",
+                        "收到新消息时自动拉取原图到本地缓存目录，防止图片过期",
+                        enh.preCacheImages,
+                        v =>
+                            void applyPatch({
+                                enhancement: { preCacheImages: v },
+                            }),
+                    ),
+                    createToggleRow(
+                        "显示头像挂件",
+                        "恢复桌面端聊天消息中的用户头像挂件显示",
+                        enh.restoreAvatarPendant,
+                        v =>
+                            void applyPatch({
+                                enhancement: { restoreAvatarPendant: v },
+                            }),
+                    ),
+                    createToggleRow(
+                        "启用反截屏保护",
+                        "对当前全部窗口及后续新创建的窗口开启系统级防截屏保护（仅 Windows）",
+                        enh.antiScreenCapture,
+                        v =>
+                            void applyPatch({
+                                enhancement: { antiScreenCapture: v },
+                            }),
+                    ),
+                ]);
+                nodes.push(enhancementGroup);
 
                 const reloadBtn = createNativeButton(
                     "重载聊天窗口",

@@ -10,13 +10,16 @@ import {
 import { ConfigStore } from "./config-store";
 import { AntiRecallFeature } from "./features/anti-recall";
 import { AutoPokeFeature } from "./features/auto-poke";
+import { AvatarPendantFeature } from "./features/avatar-pendant";
 import { HiddenEmojisFeature } from "./features/hidden-emojis";
+import { ImagePreCacheFeature } from "./features/image-precache";
 import { MarkdownLinksFeature } from "./features/markdown-links";
+import { ScreenCaptureFeature } from "./features/screen-capture";
 import {
-
     normalizeUin,
-
 } from "./features/types";
+import { UpdateBlockerFeature } from "./features/update-blocker";
+import { UrlSafetyBypassFeature } from "./features/url-safety-bypass";
 
 function createMainFeatures(): MainFeature[] {
     return [
@@ -24,6 +27,11 @@ function createMainFeatures(): MainFeature[] {
         new HiddenEmojisFeature(),
         new AutoPokeFeature(),
         new MarkdownLinksFeature(),
+        new UrlSafetyBypassFeature(),
+        new UpdateBlockerFeature(),
+        new ImagePreCacheFeature(),
+        new AvatarPendantFeature(),
+        new ScreenCaptureFeature(),
     ];
 }
 
@@ -48,6 +56,7 @@ export function initMain(ctx: CloverContext): void {
         lastPokeBackTime: 0,
         lastEmojiPatchSummary: "等待加载",
         unavailableEmojiCount: 0,
+        preCachedImageCount: 0,
     };
 
     const refreshSelf = async (): Promise<SelfAccountState> => {
