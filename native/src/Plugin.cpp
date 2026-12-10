@@ -600,7 +600,7 @@ namespace {
         std::deque<CoreRecallEvent> mEarlyBuffer;
     };
 
-} // namespace
-} // namespace CloverUtils::Core
+}
+}
 
 CloverNT_REGISTER_PLUGIN(CloverUtils::Core::CloverUtilsCorePlugin)

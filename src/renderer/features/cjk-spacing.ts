@@ -1,5 +1,9 @@
 import type { CloverStyleHandle } from "clover:renderer";
-import type { CjkSpacingConfig, CjkSpacingStrategy, CloverUtilsConfig } from "../../shared";
+import type {
+    CjkSpacingConfig,
+    CjkSpacingStrategy,
+    CloverUtilsConfig,
+} from "../../shared";
 import type { RendererFeature } from "./types";
 import { dom } from "clover:renderer";
 
@@ -7,8 +11,7 @@ const STYLE_ID = "cloverutils-cjk-spacing-styles";
 const THIN_SPACE = "\u2009";
 const HAIR_SPACE = "\u200A";
 
-const CJK_CLASS
-    = String.raw`\u2E80-\u2EFF\u2F00-\u2FDF\u3040-\u309F\u30A0-\u30FF\u3100-\u312F\u3200-\u32FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF`;
+const CJK_CLASS = String.raw`\u2E80-\u2EFF\u2F00-\u2FDF\u3040-\u309F\u30A0-\u30FF\u3100-\u312F\u3200-\u32FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF`;
 
 const CJK_BEFORE_ALNUM = new RegExp(`([${CJK_CLASS}])([a-z0-9])`, "gi");
 const ALNUM_BEFORE_CJK = new RegExp(`([a-z0-9])([${CJK_CLASS}])`, "gi");
@@ -52,7 +55,11 @@ function getSpaceChar(strategy: CjkSpacingStrategy): string | null {
     }
 }
 
-function applySpacingSegment(text: string, spaceChar: string, spaceNumbers: boolean): string {
+function applySpacingSegment(
+    text: string,
+    spaceChar: string,
+    spaceNumbers: boolean,
+): string {
     if (spaceNumbers) {
         return text
             .replaceAll(CJK_BEFORE_ALNUM, `$1${spaceChar}$2`)
@@ -83,7 +90,11 @@ export function formatCjkMixedText(
     let match = URL_OR_EMAIL_RE.exec(input);
     while (match !== null) {
         if (match.index > last) {
-            result += applySpacingSegment(input.slice(last, match.index), spaceChar, spaceNumbers);
+            result += applySpacingSegment(
+                input.slice(last, match.index),
+                spaceChar,
+                spaceNumbers,
+            );
         }
         result += match[0];
         last = URL_OR_EMAIL_RE.lastIndex;
@@ -246,7 +257,11 @@ export class CjkSpacingFeature implements RendererFeature {
     }
 
     private scheduleFullScan(): void {
-        if (this.rafId || !this.config.enabled || this.config.strategy === "css-only") {
+        if (
+            this.rafId
+            || !this.config.enabled
+            || this.config.strategy === "css-only"
+        ) {
             return;
         }
         this.rafId = window.requestAnimationFrame(() => {
@@ -260,7 +275,6 @@ export class CjkSpacingFeature implements RendererFeature {
             return;
         }
 
-        // Clean detached nodes
         for (const node of this.liveNodes) {
             if (!node.isConnected) {
                 this.liveNodes.delete(node);
@@ -315,7 +329,6 @@ export class CjkSpacingFeature implements RendererFeature {
             return;
         }
 
-        // Clean any previously injected invisible spacing chars before re-formatting
         const original = cur.replaceAll(/[\u2009\u200A]/g, "");
         const formatted = formatCjkMixedText(
             original,
@@ -356,19 +369,29 @@ export class CjkSpacingFeature implements RendererFeature {
     private onCopy(ev: ClipboardEvent): void {
         if (!this.config.enabled || !this.config.cleanOnCopy)
             return;
-        if (this.config.strategy !== "thin-space" && this.config.strategy !== "hair-space") {
+        if (
+            this.config.strategy !== "thin-space"
+            && this.config.strategy !== "hair-space"
+        ) {
             return;
         }
 
         const selection = window.getSelection();
         const selected = selection?.toString();
-        if (!selected || !selected.includes(THIN_SPACE) && !selected.includes(HAIR_SPACE)) {
+        if (
+            !selected
+            || (!selected.includes(THIN_SPACE) && !selected.includes(HAIR_SPACE))
+        ) {
             return;
         }
 
-        // Only clean if user didn't copy inside a code block / input
         const active = document.activeElement as HTMLElement | null;
-        if (active && (active.tagName === "INPUT" || active.tagName === "TEXTAREA" || active.isContentEditable)) {
+        if (
+            active
+            && (active.tagName === "INPUT"
+                || active.tagName === "TEXTAREA"
+                || active.isContentEditable)
+        ) {
             return;
         }
 

@@ -173,7 +173,10 @@ function resolveCanonicalLanguage(rawLang: string): string | null {
         : null;
 }
 
-export function formatLanguageLabel(rawLang: string, resolvedLang?: string | null): string {
+export function formatLanguageLabel(
+    rawLang: string,
+    resolvedLang?: string | null,
+): string {
     const cleaned = rawLang.trim().toLowerCase();
     if (cleaned && RAW_LABEL_OVERRIDES[cleaned]) {
         return RAW_LABEL_OVERRIDES[cleaned];
@@ -189,7 +192,10 @@ export function formatLanguageLabel(rawLang: string, resolvedLang?: string | nul
 
 function sanitizeHljsHtmlToFragment(highlightedHtml: string): DocumentFragment {
     const parser = new DOMParser();
-    const doc = parser.parseFromString(`<pre>${highlightedHtml}</pre>`, "text/html");
+    const doc = parser.parseFromString(
+        `<pre>${highlightedHtml}</pre>`,
+        "text/html",
+    );
     const root = doc.body.firstElementChild;
     const out = document.createDocumentFragment();
     if (!root)
@@ -248,7 +254,11 @@ export function highlightCode(
 ): HighlightedCode {
     const resolved = resolveCanonicalLanguage(rawLang);
 
-    if (!enableHighlight || code.length > MAX_HIGHLIGHT_CHARS || resolved === "plaintext") {
+    if (
+        !enableHighlight
+        || code.length > MAX_HIGHLIGHT_CHARS
+        || resolved === "plaintext"
+    ) {
         const frag = document.createDocumentFragment();
         frag.append(document.createTextNode(code));
         return {
@@ -269,7 +279,11 @@ export function highlightCode(
             };
         }
 
-        if (!rawLang.trim() && code.trim().length > 0 && code.length <= MAX_AUTO_DETECT_CHARS) {
+        if (
+            !rawLang.trim()
+            && code.trim().length > 0
+            && code.length <= MAX_AUTO_DETECT_CHARS
+        ) {
             const auto = hljs.highlightAuto(code, AUTO_DETECT_LANGUAGES);
             if (auto.language && auto.relevance >= 5) {
                 return {
@@ -279,9 +293,7 @@ export function highlightCode(
             }
         }
     }
-    catch {
-        // Fall through to plain text node on unexpected grammar failure
-    }
+    catch {}
 
     const fallback = document.createDocumentFragment();
     fallback.append(document.createTextNode(code));

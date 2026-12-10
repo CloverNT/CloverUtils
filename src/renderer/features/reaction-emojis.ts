@@ -1,13 +1,8 @@
 import type { Cleanup, CloverVueInstance } from "clover:renderer";
-
 import type { CloverUtilsConfig, ReactionEmojisConfig } from "../../shared";
 import type { RendererFeature } from "./types";
-import {
 
-    stores,
-    vue,
-    webpack,
-} from "clover:renderer";
+import { stores, vue, webpack } from "clover:renderer";
 import { DEFAULT_CONFIG } from "../../shared";
 import { rendererLog } from "../bridge-client";
 
@@ -54,15 +49,46 @@ interface FallbackReactionFaceData {
     type: 1 | 2;
 }
 
-interface StaticEmojiEntry {
-    QSid: string;
-    QCid?: string;
-    QDes: string;
-    [key: string]: unknown;
+interface StickerPanelInstanceLike {
+    stickers?: QQFaceItemLike[];
+}
+
+interface StickerPanelOptionsLike {
+    computed?: {
+        panelStickers?:
+      | ((this: StickerPanelInstanceLike) => QQFaceItemLike[])
+      | {
+          get?: (this: StickerPanelInstanceLike) => QQFaceItemLike[];
+          set?: (val: unknown) => void;
+      };
+        panelEmojis?: unknown;
+    };
+    methods?: {
+        toggleStickerPanel?: unknown;
+    };
+}
+
+function isStickerPanelOptions(val: unknown): val is StickerPanelOptionsLike {
+    if (!val || typeof val !== "object")
+        return false;
+    const candidate = val as StickerPanelOptionsLike;
+    return Boolean(
+        candidate.computed
+        && typeof candidate.computed === "object"
+        && "panelStickers" in candidate.computed
+        && candidate.methods
+        && typeof candidate.methods === "object"
+        && "toggleStickerPanel" in candidate.methods,
+    );
 }
 
 function isValidUnicodeCodePoint(cp: number): boolean {
-    return Number.isInteger(cp) && cp >= 0x20 && cp <= 0x10FFFF && !(cp >= 0xD800 && cp <= 0xDFFF);
+    return (
+        Number.isInteger(cp)
+        && cp >= 0x20
+        && cp <= 0x10FFFF
+        && !(cp >= 0xD800 && cp <= 0xDFFF)
+    );
 }
 
 function decodeReactionUnicodeEmoji(emojiId = ""): string {
@@ -89,7 +115,10 @@ function decodeReactionUnicodeEmoji(emojiId = ""): string {
         return "";
     }
 
-    if (/[a-f]/i.test(trimmed) && /^[0-9a-f]{4,6}(?:-[0-9a-f]{2,6})*$/i.test(trimmed)) {
+    if (
+        /[a-f]/i.test(trimmed)
+        && /^[0-9a-f]{4,6}(?:-[0-9a-f]{2,6})*$/i.test(trimmed)
+    ) {
         const cps = trimmed.split("-").map(p => Number.parseInt(p, 16));
         if (cps.every(isValidUnicodeCodePoint)) {
             return String.fromCodePoint(...cps);
@@ -196,83 +225,19 @@ export class ReactionEmojisFeature implements RendererFeature {
 
     private qqFaceStore: QQFaceStoreLike | null = null;
     private readonly cleanups: Cleanup[] = [];
-    private readonly blacklistSets: Array<{ set: Set<string>; snapshot: string[] }> = [];
-    private readonly blacklistArrays: Array<{ arr: string[]; snapshot: string[] }> = [];
 
     installHooks(): void {
         if (this.hooked || this.disposed)
             return;
         this.hooked = true;
 
-        this.cleanups.push(
-            webpack.patchExport(
-                {
-                    label: "reaction-static-emoji-lookup",
-                    code: ["QCid", "QSid", "128522"],
-                },
-                val => {
-                    if (typeof val !== "function")
-                        return;
-                    const origLookup = val as (id: string) => StaticEmojiEntry | undefined;
-
-                    let isCidLookup = false;
-                    let isSidLookup = false;
-                    try {
-                        isCidLookup = Boolean(origLookup("128522"));
-                        if (!isCidLookup) {
-                            isSidLookup = Boolean(origLookup("14") ?? origLookup("1"));
-                        }
-                    }
-                    catch {
-                        return;
-                    }
-
-                    if (isCidLookup) {
-                        return (cid: string): StaticEmojiEntry | undefined => {
-                            const found = origLookup(cid);
-                            if (found || !this.isDisplayUnlockActive()) {
-                                return found;
-                            }
-                            const fallback = buildFallbackReactionData(
-                                cid,
-                                2,
-                                this.qqFaceStore,
-                            );
-                            if (!fallback)
-                                return found;
-                            return {
-                                QSid: fallback.path,
-                                QCid: String(cid),
-                                QDes: `/${fallback.label.replaceAll(/^\[|\]$/g, "")}`,
-                            };
-                        };
-                    }
-
-                    if (isSidLookup) {
-                        return (sid: string): StaticEmojiEntry | undefined => {
-                            const found = origLookup(sid);
-                            if (found || !this.isDisplayUnlockActive()) {
-                                return found;
-                            }
-                            const store = this.qqFaceStore;
-                            const face = store?.getQQFace?.(String(sid)) ?? store?.dataMap?.[String(sid)];
-                            if (!face)
-                                return found;
-                            return {
-                                QSid: String(face.id ?? sid),
-                                QDes: `/${stripLeadingSlash(face.name) || "表情"}`,
-                            };
-                        };
-                    }
-                },
-            ),
-        );
+        const isPickerActive = (): boolean => this.isPickerUnlockActive();
 
         this.cleanups.push(
             webpack.patchExport(
                 {
-                    label: "guild-reaction-lookup",
-                    code: ["getReactionById", "EmojiMapTypeEnum"],
+                    where: exportsObj =>
+                        "getReactionById" in exportsObj && "EmojiMapTypeEnum" in exportsObj,
                 },
                 (val, { key }) => {
                     if (key !== "getReactionById" || typeof val !== "function") {
@@ -282,7 +247,10 @@ export class ReactionEmojisFeature implements RendererFeature {
                         emojiId: string,
                         emojiType: number,
                     ) => FallbackReactionFaceData | null;
-                    return (emojiId: string, emojiType: number): FallbackReactionFaceData | null => {
+                    return (
+                        emojiId: string,
+                        emojiType: number,
+                    ): FallbackReactionFaceData | null => {
                         const found = origFn(emojiId, emojiType);
                         if (found || !this.isDisplayUnlockActive()) {
                             return found;
@@ -295,125 +263,92 @@ export class ReactionEmojisFeature implements RendererFeature {
                     };
                 },
             ),
-        );
-
-        this.cleanups.push(
-            webpack.onLoad(
-                {
-                    label: "reaction-picker-blacklist",
-                    code: ["\"128525\"", "\"128169\"", "\"358\""],
-                },
-                mod => {
-                    for (const exported of Object.values(mod.exports)) {
-                        if (exported instanceof Set && exported.size > 0) {
-                            const strSet = exported as Set<string>;
-                            if (
-                                (strSet.has("128525") || strSet.has("128169") || strSet.has("1"))
-                                && !this.blacklistSets.some(item => item.set === strSet)
-                            ) {
-                                this.blacklistSets.push({
-                                    set: strSet,
-                                    snapshot: Array.from(strSet),
-                                });
-                            }
-                        }
-                        else if (
-                            Array.isArray(exported)
-                            && exported.includes("358")
-                            && !this.blacklistArrays.some(item => item.arr === exported)
-                        ) {
-                            const strArr = exported as string[];
-                            this.blacklistArrays.push({
-                                arr: strArr,
-                                snapshot: [...strArr],
-                            });
-                        }
-                    }
-                    this.applyBlacklistState();
-                },
-            ),
-        );
-
-        const isPickerActive = (): boolean => this.isPickerUnlockActive();
-
-        this.cleanups.push(
             webpack.patchProto<unknown, [string], boolean>(
                 {
-                    label: "reaction-positive-sticker",
-                    code: ["isPositiveSticker", "isEmoji"],
                     proto: ["isPositiveSticker", "isEmoji"],
                 },
                 "isPositiveSticker",
-                orig => function (this: unknown, id: string): boolean {
-                    if (isPickerActive()) {
-                        return true;
-                    }
-                    return orig.call(this, id);
-                },
+                orig =>
+                    function (this: unknown, id: string): boolean {
+                        if (isPickerActive()) {
+                            return true;
+                        }
+                        return orig.call(this, id);
+                    },
             ),
-        );
-
-        const buildPatchedPositiveFacesGetter = (
-            origGet: (this: QQFaceStoreLike) => { qqface: QQFaceItemLike[]; emoji: QQFaceItemLike[] },
-        ) => {
-            const wrapped = function (this: QQFaceStoreLike) {
-                if (!isPickerActive()) {
-                    return origGet.call(this);
-                }
-
-                const emojiStore = this.emojiStore;
-                const rawQqFaces: QQFaceItemLike[]
-                    = emojiStore?.sequence?.faceIds && emojiStore.qqEmojiMap
-                        ? emojiStore.sequence.faceIds
-                                .map(id => emojiStore.qqEmojiMap?.[id])
-                                .filter((item): item is QQFaceItemLike => Boolean(item))
-                        : this.faceList?.qqface ?? [];
-
-                const rawEmojis: QQFaceItemLike[]
-                    = emojiStore?.sequence?.emojiIds && emojiStore.stdEmojiMap
-                        ? emojiStore.sequence.emojiIds
-                                .map(id => emojiStore.stdEmojiMap?.[id])
-                                .filter((item): item is QQFaceItemLike => Boolean(item))
-                        : this.faceList?.emoji ?? [];
-
-                const qqface: QQFaceItemLike[] = [];
-                for (const item of rawQqFaces) {
-                    const imgPath = item.staticPath || item.path;
-                    if (!imgPath)
-                        continue;
-                    if (item.needHide || !item.staticPath) {
-                        qqface.push({ ...item, needHide: false, staticPath: imgPath });
-                    }
-                    else {
-                        qqface.push(item);
-                    }
-                }
-
-                const emoji: QQFaceItemLike[] = [];
-                for (const item of rawEmojis) {
-                    if (item.needHide) {
-                        emoji.push({ ...item, needHide: false });
-                    }
-                    else {
-                        emoji.push(item);
-                    }
-                }
-
-                return { qqface, emoji };
-            };
-            (wrapped as { __cloverUtilsPositiveFaces?: boolean }).__cloverUtilsPositiveFaces = true;
-            return wrapped;
-        };
-
-        this.cleanups.push(
-            webpack.patchProto<QQFaceStoreLike, [], { qqface: QQFaceItemLike[]; emoji: QQFaceItemLike[] }>(
+            webpack.onLoad(
                 {
-                    label: "reaction-positive-faces-proto",
-                    code: ["positiveFaces", "mapperQQEmojiId"],
+                    props: ["computed", "methods"],
+                    where: exportsObj =>
+                        isStickerPanelOptions(exportsObj)
+                        || Object.values(exportsObj).some(isStickerPanelOptions),
                 },
-                "positiveFaces",
-                {
-                    get: buildPatchedPositiveFacesGetter,
+                mod => {
+                    const targets: StickerPanelOptionsLike[] = [];
+                    if (isStickerPanelOptions(mod.exports)) {
+                        targets.push(mod.exports);
+                    }
+                    for (const val of Object.values(mod.exports)) {
+                        if (isStickerPanelOptions(val) && !targets.includes(val)) {
+                            targets.push(val);
+                        }
+                    }
+
+                    const restores: Cleanup[] = [];
+                    for (const comp of targets) {
+                        const computedBag = comp.computed;
+                        const entry = computedBag?.panelStickers;
+                        if (!computedBag || !entry)
+                            continue;
+
+                        if (typeof entry === "function") {
+                            const origFn = entry;
+                            const wrapped = function (
+                                this: StickerPanelInstanceLike,
+                            ): QQFaceItemLike[] {
+                                if (!isPickerActive()) {
+                                    return origFn.call(this);
+                                }
+                                return Array.isArray(this.stickers)
+                                    ? this.stickers.filter(item => !item.needHide)
+                                    : [];
+                            };
+                            computedBag.panelStickers = wrapped;
+                            restores.push(() => {
+                                if (computedBag.panelStickers === wrapped) {
+                                    computedBag.panelStickers = origFn;
+                                }
+                            });
+                        }
+                        else if (
+                            typeof entry === "object"
+                            && typeof entry.get === "function"
+                        ) {
+                            const origGet = entry.get;
+                            const wrappedGet = function (
+                                this: StickerPanelInstanceLike,
+                            ): QQFaceItemLike[] {
+                                if (!isPickerActive()) {
+                                    return origGet.call(this);
+                                }
+                                return Array.isArray(this.stickers)
+                                    ? this.stickers.filter(item => !item.needHide)
+                                    : [];
+                            };
+                            entry.get = wrappedGet;
+                            restores.push(() => {
+                                if (entry.get === wrappedGet) {
+                                    entry.get = origGet;
+                                }
+                            });
+                        }
+                    }
+
+                    return () => {
+                        for (const off of restores.toReversed()) {
+                            off();
+                        }
+                    };
                 },
             ),
             stores.onReady<QQFaceStoreLike>(
@@ -422,23 +357,92 @@ export class ReactionEmojisFeature implements RendererFeature {
                 },
                 store => {
                     this.qqFaceStore = store;
-                    const ownDesc = Object.getOwnPropertyDescriptor(store, "positiveFaces");
+                    const ownDesc = Object.getOwnPropertyDescriptor(
+                        store,
+                        "positiveFaces",
+                    );
                     const origGetter = ownDesc
-                        ? (ownDesc as { get?: (this: QQFaceStoreLike) => { qqface: QQFaceItemLike[]; emoji: QQFaceItemLike[] } }).get
+                        ? (
+                                ownDesc as {
+                                    get?: (this: QQFaceStoreLike) => {
+                                        qqface: QQFaceItemLike[];
+                                        emoji: QQFaceItemLike[];
+                                    };
+                                }
+                            ).get
                         : undefined;
-                    if (!ownDesc || !ownDesc.configurable || typeof origGetter !== "function") {
+                    if (
+                        !ownDesc
+                        || !ownDesc.configurable
+                        || typeof origGetter !== "function"
+                    ) {
                         return;
                     }
-                    if ((origGetter as { __cloverUtilsPositiveFaces?: boolean }).__cloverUtilsPositiveFaces) {
+                    if (
+                        (origGetter as { __cloverUtilsPositiveFaces?: boolean })
+                            .__cloverUtilsPositiveFaces
+                    ) {
                         return;
                     }
-                    const patchedGet = buildPatchedPositiveFacesGetter(origGetter);
+
+                    const patchedGet = function (this: QQFaceStoreLike) {
+                        if (!isPickerActive()) {
+                            return origGetter.call(this);
+                        }
+
+                        const emojiStore = this.emojiStore;
+                        const rawQqFaces: QQFaceItemLike[]
+                            = emojiStore?.sequence?.faceIds && emojiStore.qqEmojiMap
+                                ? emojiStore.sequence.faceIds
+                                        .map(id => emojiStore.qqEmojiMap?.[id])
+                                        .filter((item): item is QQFaceItemLike => Boolean(item))
+                                : (this.faceList?.qqface ?? []);
+
+                        const rawEmojis: QQFaceItemLike[]
+                            = emojiStore?.sequence?.emojiIds && emojiStore.stdEmojiMap
+                                ? emojiStore.sequence.emojiIds
+                                        .map(id => emojiStore.stdEmojiMap?.[id])
+                                        .filter((item): item is QQFaceItemLike => Boolean(item))
+                                : (this.faceList?.emoji ?? []);
+
+                        const qqface: QQFaceItemLike[] = [];
+                        for (const item of rawQqFaces) {
+                            const imgPath = item.staticPath || item.path;
+                            if (!imgPath)
+                                continue;
+                            if (item.needHide || !item.staticPath) {
+                                qqface.push({ ...item, needHide: false, staticPath: imgPath });
+                            }
+                            else {
+                                qqface.push(item);
+                            }
+                        }
+
+                        const emoji: QQFaceItemLike[] = [];
+                        for (const item of rawEmojis) {
+                            if (item.needHide) {
+                                emoji.push({ ...item, needHide: false });
+                            }
+                            else {
+                                emoji.push(item);
+                            }
+                        }
+
+                        return { qqface, emoji };
+                    };
+                    (
+                        patchedGet as { __cloverUtilsPositiveFaces?: boolean }
+                    ).__cloverUtilsPositiveFaces = true;
+
                     Object.defineProperty(store, "positiveFaces", {
                         ...ownDesc,
                         get: patchedGet,
                     });
                     return () => {
-                        const curDesc = Object.getOwnPropertyDescriptor(store, "positiveFaces");
+                        const curDesc = Object.getOwnPropertyDescriptor(
+                            store,
+                            "positiveFaces",
+                        );
                         const curGetter = curDesc
                             ? (curDesc as { get?: unknown }).get
                             : undefined;
@@ -461,9 +465,10 @@ export class ReactionEmojisFeature implements RendererFeature {
                 | undefined;
             if (!reactionData)
                 return;
-            const rawTarget = (inst.setupState && "qqfaceData" in inst.setupState)
-                ? inst.setupState
-                : vm;
+            const rawTarget
+                = inst.setupState && "qqfaceData" in inst.setupState
+                    ? inst.setupState
+                    : vm;
             const desc = Object.getOwnPropertyDescriptor(rawTarget, "qqfaceData");
             if (desc && !desc.writable && !desc.set)
                 return;
@@ -476,9 +481,7 @@ export class ReactionEmojisFeature implements RendererFeature {
                 try {
                     vm.qqfaceData = fallback;
                 }
-                catch {
-                    // ignore readonly computed property
-                }
+                catch {}
             }
         };
 
@@ -494,18 +497,16 @@ export class ReactionEmojisFeature implements RendererFeature {
             ),
         );
 
-        rendererLog.info("[ReactionEmojis] Installed cross-version CloverCore hooks");
+        rendererLog.info("[ReactionEmojis] Installed hooks");
     }
 
     init(config: CloverUtilsConfig): void {
         this.config = { ...config.reactionEmojis };
         this.installHooks();
-        this.applyBlacklistState();
     }
 
     onConfigChange(next: CloverUtilsConfig): void {
         this.config = { ...next.reactionEmojis };
-        this.applyBlacklistState();
         vue.forceUpdate({
             props: ["reactionData"],
         });
@@ -514,7 +515,6 @@ export class ReactionEmojisFeature implements RendererFeature {
     dispose(): void {
         this.disposed = true;
         this.config = { enabled: false, unlockDisplay: false, unlockPicker: false };
-        this.applyBlacklistState();
         for (const off of this.cleanups.splice(0).toReversed()) {
             off();
         }
@@ -526,27 +526,5 @@ export class ReactionEmojisFeature implements RendererFeature {
 
     private isPickerUnlockActive(): boolean {
         return !this.disposed && this.config.enabled && this.config.unlockPicker;
-    }
-
-    private applyBlacklistState(): void {
-        if (this.isPickerUnlockActive()) {
-            for (const { set } of this.blacklistSets) {
-                set.clear();
-            }
-            for (const { arr } of this.blacklistArrays) {
-                arr.splice(0, arr.length);
-            }
-        }
-        else {
-            for (const { set, snapshot } of this.blacklistSets) {
-                set.clear();
-                for (const id of snapshot) {
-                    set.add(id);
-                }
-            }
-            for (const { arr, snapshot } of this.blacklistArrays) {
-                arr.splice(0, arr.length, ...snapshot);
-            }
-        }
     }
 }

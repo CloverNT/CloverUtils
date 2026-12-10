@@ -1,5 +1,13 @@
-import type { Cleanup, CloverMenuItem, CloverStyleHandle } from "clover:renderer";
-import type { CloverUtilsConfig, MarkdownConfig, MarkdownMode } from "../../shared";
+import type {
+    Cleanup,
+    CloverMenuItem,
+    CloverStyleHandle,
+} from "clover:renderer";
+import type {
+    CloverUtilsConfig,
+    MarkdownConfig,
+    MarkdownMode,
+} from "../../shared";
 import type { RendererFeature } from "./types";
 
 import { chat, dom, ui } from "clover:renderer";
@@ -226,7 +234,6 @@ const MARKDOWN_CSS = `
     border: 1px solid rgba(127, 132, 142, 0.14);
 }
 
-/* Code Block Card (Opaque IDE Surface) */
 .cu-md-code-block {
     margin: 0.52em 0;
     min-width: min(200px, 100%);
@@ -385,7 +392,6 @@ body[q-theme="dark"] .cu-md-action-btn.is-copied {
     color: inherit;
 }
 
-/* Bottom Footer Bar (Raw Mode & Multi-block Markdown) */
 .cu-md-footer {
     display: flex;
     align-items: center;
@@ -413,7 +419,6 @@ body[q-theme="dark"] .cu-md-action-btn.is-copied {
     text-overflow: ellipsis;
 }
 
-/* highlight.js Syntax Palette — Light Mode */
 .cu-md-code-block .hljs-keyword,
 .cu-md-code-block .hljs-doctag,
 .cu-md-code-block .hljs-template-tag,
@@ -514,7 +519,6 @@ body[q-theme="dark"] .cu-md-action-btn.is-copied {
     font-weight: 650;
 }
 
-/* highlight.js Syntax Palette — Dark Mode (One Dark Pro Inspired) */
 body[q-theme="dark"] .cu-md-code-block .hljs-keyword,
 body[q-theme="dark"] .cu-md-code-block .hljs-doctag,
 body[q-theme="dark"] .cu-md-code-block .hljs-template-tag,
@@ -604,7 +608,6 @@ body[q-theme="dark"] .cu-md-code-block .hljs-bullet {
     color: #d19a66;
 }
 
-/* GFM Tables */
 .cu-md-table-wrap {
     margin: 0.52em 0;
     overflow-x: auto;
@@ -642,7 +645,6 @@ body[q-theme="dark"] .cu-md-code-block .hljs-bullet {
     background: rgba(128, 128, 128, 0.1);
 }
 
-/* Self Bubble Overrides (Light Blue #0099ff & Dark Navy #003e66 / Simple Dark) */
 body:not([q-theme="dark"]) .container--self .cu-md-body a.cu-md-link {
     color: #ffffff;
     text-decoration-color: rgba(255, 255, 255, 0.8);
@@ -712,7 +714,9 @@ function createIcon(kind: "copy" | "check" | "raw" | "preview"): SVGSVGElement {
         rect.setAttribute("height", "8");
         rect.setAttribute("rx", "1.5");
         svg.append(rect);
-        addPath("M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5");
+        addPath(
+            "M3.5 10.5H3a1.5 1.5 0 0 1-1.5-1.5V3A1.5 1.5 0 0 1 3 1.5h6A1.5 1.5 0 0 1 10.5 3v.5",
+        );
     }
     else if (kind === "check") {
         addPath("M3 8.5l3.2 3.2L13 4.8");
@@ -738,7 +742,11 @@ function setButtonContent(
     btn.replaceChildren(createIcon(icon), textSpan);
 }
 
-export function hasMarkdownSyntax(raw: string, mode: MarkdownMode, enableTables: boolean): boolean {
+export function hasMarkdownSyntax(
+    raw: string,
+    mode: MarkdownMode,
+    enableTables: boolean,
+): boolean {
     const text = raw.trim();
     if (text.length < 3)
         return false;
@@ -751,7 +759,12 @@ export function hasMarkdownSyntax(raw: string, mode: MarkdownMode, enableTables:
         return true;
     }
 
-    if (enableTables && /(?:^|\n).[^\n\r|\u2028\u2029]*\|.+\n\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?/.test(text)) {
+    if (
+        enableTables
+        && /(?:^|\n).[^\n\r|\u2028\u2029]*\|.+\n\|?[ \t]*:?-{3,}:?[ \t]*(?:\|[ \t]*:?-{3,}:?[ \t]*)+\|?/.test(
+            text,
+        )
+    ) {
         return true;
     }
 
@@ -759,7 +772,10 @@ export function hasMarkdownSyntax(raw: string, mode: MarkdownMode, enableTables:
         return true;
     }
 
-    if (/\*\*(?=\S)[^\n*]+(?<=\S)\*\*/.test(text) || /~~(?=\S)[^\n~]+(?<=\S)~~/.test(text)) {
+    if (
+        /\*\*(?=\S)[^\n*]+(?<=\S)\*\*/.test(text)
+        || /~~(?=\S)[^\n~]+(?<=\S)~~/.test(text)
+    ) {
         return true;
     }
 
@@ -767,7 +783,10 @@ export function hasMarkdownSyntax(raw: string, mode: MarkdownMode, enableTables:
         return true;
     }
 
-    if (text.includes("\n") && /(?:^|\n)[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*(?:\n|$)/.test(text)) {
+    if (
+        text.includes("\n")
+        && /(?:^|\n)[ \t]*(?:-{3,}|\*{3,}|_{3,})[ \t]*(?:\n|$)/.test(text)
+    ) {
         return true;
     }
 
@@ -861,7 +880,9 @@ function detectBlockStructure(bodyEl: HTMLElement): boolean {
     ) {
         return true;
     }
-    return Boolean(only.querySelector("br, .cu-md-code-block, .cu-md-table-wrap"));
+    return Boolean(
+        only.querySelector("br, .cu-md-code-block, .cu-md-table-wrap"),
+    );
 }
 
 function sanitizeAndBuildDom(
@@ -878,11 +899,12 @@ function sanitizeAndBuildDom(
     }
 
     const topElements = Array.from(root.children);
-    const isSinglePreRoot = topElements.length === 1
-        && topElements[0].tagName.toUpperCase() === "PRE"
-        && Array.from(root.childNodes).every(
-            n => n.nodeType === Node.ELEMENT_NODE || !(n.textContent ?? "").trim(),
-        );
+    const isSinglePreRoot
+        = topElements.length === 1
+            && topElements[0].tagName.toUpperCase() === "PRE"
+            && Array.from(root.childNodes).every(
+                n => n.nodeType === Node.ELEMENT_NODE || !(n.textContent ?? "").trim(),
+            );
 
     const cleanNode = (node: Node, isTopSinglePre: boolean): Node | null => {
         if (node.nodeType === Node.TEXT_NODE) {
@@ -895,7 +917,13 @@ function sanitizeAndBuildDom(
         const el = node as HTMLElement;
         const tag = el.tagName.toUpperCase();
 
-        if (tag === "SCRIPT" || tag === "STYLE" || tag === "IFRAME" || tag === "OBJECT" || tag === "EMBED") {
+        if (
+            tag === "SCRIPT"
+            || tag === "STYLE"
+            || tag === "IFRAME"
+            || tag === "OBJECT"
+            || tag === "EMBED"
+        ) {
             return null;
         }
 
@@ -911,13 +939,19 @@ function sanitizeAndBuildDom(
 
         if (tag === "PRE") {
             const codeEl = el.querySelector("code");
-            const rawCode = ((codeEl ? codeEl.textContent : el.textContent) ?? "").replace(/\n$/, "");
+            const rawCode = (
+                (codeEl ? codeEl.textContent : el.textContent) ?? ""
+            ).replace(/\n$/, "");
             const langMatch = codeEl
                 ? /language-([\w+#.-]+)/.exec(codeEl.className)
                 : null;
             const rawLang = langMatch ? langMatch[1] : "";
 
-            const highlighted = highlightCode(rawCode, rawLang, cfg.enableSyntaxHighlight);
+            const highlighted = highlightCode(
+                rawCode,
+                rawLang,
+                cfg.enableSyntaxHighlight,
+            );
 
             const wrapper = document.createElement("div");
             wrapper.className = "cu-md-code-block cu-cjk-skip";
@@ -1176,16 +1210,21 @@ export class MarkdownRenderFeature implements RendererFeature {
         if (this.stopDomObserve)
             return;
 
-        this.stopDomObserve = dom.observe(".msg-content-container .text-element", textEl => {
-            this.processSingleTextElement(textEl, this.getConfigSignature());
-            return () => {
-                this.restoreElement(textEl);
-            };
-        });
+        this.stopDomObserve = dom.observe(
+            ".msg-content-container .text-element",
+            textEl => {
+                this.processSingleTextElement(textEl, this.getConfigSignature());
+                return () => {
+                    this.restoreElement(textEl);
+                };
+            },
+        );
 
         this.stopChatWatch = chat.onMessage(({ el }) => {
             const sig = this.getConfigSignature();
-            for (const textEl of el.querySelectorAll<HTMLElement>(".msg-content-container .text-element, .text-element")) {
+            for (const textEl of el.querySelectorAll<HTMLElement>(
+                ".msg-content-container .text-element",
+            )) {
                 this.processSingleTextElement(textEl, sig);
             }
         });
@@ -1245,7 +1284,11 @@ export class MarkdownRenderFeature implements RendererFeature {
         const rawText = extractRawText(textEl);
         const existing = this.rendered.get(textEl);
 
-        if (existing && existing.rawText === rawText && existing.configSig === sig) {
+        if (
+            existing
+            && existing.rawText === rawText
+            && existing.configSig === sig
+        ) {
             if (!existing.hostEl.isConnected) {
                 textEl.insertAdjacentElement("afterend", existing.hostEl);
             }
@@ -1256,7 +1299,9 @@ export class MarkdownRenderFeature implements RendererFeature {
             return;
         }
 
-        if (!hasMarkdownSyntax(rawText, this.config.mode, this.config.enableTables)) {
+        if (
+            !hasMarkdownSyntax(rawText, this.config.mode, this.config.enableTables)
+        ) {
             this.restoreElement(textEl);
             return;
         }
@@ -1408,9 +1453,10 @@ export class MarkdownRenderFeature implements RendererFeature {
             entry.bodyEl.hidden = false;
             entry.hostEl.classList.remove("cu-md-showing-raw");
 
-            const showFooterToggle = this.config.showToggleButton
-                && !entry.isSingleCode
-                && entry.hasBlockStructure;
+            const showFooterToggle
+                = this.config.showToggleButton
+                    && !entry.isSingleCode
+                    && entry.hasBlockStructure;
             entry.footerEl.hidden = !showFooterToggle;
             entry.footerEl.classList.remove("is-raw-mode");
             entry.footerLabelEl.hidden = true;

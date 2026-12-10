@@ -26,4 +26,4 @@ inline constexpr SignatureView kSigReplaceToTracelessRecall = "55 41 57 41 56 41
 
 inline constexpr SignatureView kSigNtStringDtor = "F6 01 01 75 01 C3 48 8B 49 10 E9"_sigv;
 
-} // namespace CloverUtils::Core::Sig
+}

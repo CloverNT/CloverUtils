@@ -50,12 +50,18 @@ export class AutoPokeFeature implements MainFeature {
             overflow: "dropOldest",
         });
 
-        const groupEventId = env.ctx.events.on("clovernt:group-poke", (ev: GroupPokeEvent) => {
-            void this.handleGroupPokeEvent(ev);
-        });
-        const friendEventId = env.ctx.events.on("clovernt:friend-poke", (ev: FriendPokeEvent) => {
-            void this.handleFriendPokeEvent(ev);
-        });
+        const groupEventId = env.ctx.events.on(
+            "clovernt:group-poke",
+            (ev: GroupPokeEvent) => {
+                void this.handleGroupPokeEvent(ev);
+            },
+        );
+        const friendEventId = env.ctx.events.on(
+            "clovernt:friend-poke",
+            (ev: FriendPokeEvent) => {
+                void this.handleFriendPokeEvent(ev);
+            },
+        );
 
         this.cleanups.push(
             () => env.ctx.events.off(groupEventId),
@@ -138,9 +144,7 @@ export class AutoPokeFeature implements MainFeature {
         try {
             this.env.ctx.bridge.pushStream(BRIDGE_STREAM.POKE_EVENT, payload);
         }
-        catch {
-            // ignore stream push error during window reload
-        }
+        catch {}
     }
 
     private processVerifiedPoke(info: {
@@ -151,12 +155,15 @@ export class AutoPokeFeature implements MainFeature {
         tsMs: number;
     }): void {
         const now = Date.now();
-        const tsBucket = info.tsMs > 0
-            ? Math.floor(info.tsMs / 1000)
-            : Math.floor(now / 2000);
-        const fp = `${info.isGroup
-            ? `g:${info.groupId}`
-            : "f"}:${info.senderUin}:${info.targetUin}:${tsBucket}`;
+        const tsBucket
+            = info.tsMs > 0
+                ? Math.floor(info.tsMs / 1000)
+                : Math.floor(now / 2000);
+        const fp = `${
+            info.isGroup
+                ? `g:${info.groupId}`
+                : "f"
+        }:${info.senderUin}:${info.targetUin}:${tsBucket}`;
         const prevSeen = this.seenPokeFingerprints.get(fp);
         if (prevSeen !== undefined && now - prevSeen < DEDUPE_TTL_MS) {
             return;
@@ -239,13 +246,17 @@ export class AutoPokeFeature implements MainFeature {
 
     private computeDelayMs(): number {
         const cfg = this.env.config.get().autoPoke;
-        const jitter = cfg.jitterMs > 0
-            ? Math.floor(Math.random() * (cfg.jitterMs + 1))
-            : 0;
+        const jitter
+            = cfg.jitterMs > 0
+                ? Math.floor(Math.random() * (cfg.jitterMs + 1))
+                : 0;
         return Math.max(0, cfg.delayMs + jitter);
     }
 
-    private async executeGroupPoke(groupIdStr: string, targetUinStr: string): Promise<void> {
+    private async executeGroupPoke(
+        groupIdStr: string,
+        targetUinStr: string,
+    ): Promise<void> {
         if (!this.env.config.get().autoPoke.enabled)
             return;
         try {

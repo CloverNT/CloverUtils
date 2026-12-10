@@ -47,7 +47,9 @@ export function initRenderer(): () => void {
     const initialPage = page.info();
 
     if (shouldSkipChatFeatures(initialPage.kind, initialPage.url)) {
-        rendererLog.debug(`${PLUGIN_NAME} skipped chat features in ${initialPage.kind} window`);
+        rendererLog.debug(
+            `${PLUGIN_NAME} skipped chat features in ${initialPage.kind} window`,
+        );
         return unregisterSettings;
     }
 
@@ -79,9 +81,7 @@ export function initRenderer(): () => void {
             try {
                 feature.dispose();
             }
-            catch {
-                // ignore teardown errors during unload
-            }
+            catch {}
         }
     };
 
@@ -91,7 +91,10 @@ export function initRenderer(): () => void {
             return;
         if (
             shouldSkipChatFeatures(readyInfo.kind, readyInfo.url)
-            || (readyInfo.kind !== "main" && readyInfo.kind !== "chat" && readyInfo.kind !== "guild" && readyInfo.kind !== "record")
+            || (readyInfo.kind !== "main"
+                && readyInfo.kind !== "chat"
+                && readyInfo.kind !== "guild"
+                && readyInfo.kind !== "record")
         ) {
             reactionEmojis.dispose();
             chatInteraction.dispose();
@@ -113,7 +116,9 @@ export function initRenderer(): () => void {
                 rendererLog.debug(`Renderer feature started: ${feature.id}`);
             }
             catch (err) {
-                rendererLog.error(`Renderer feature "${feature.id}" init failed: ${String(err)}`);
+                rendererLog.error(
+                    `Renderer feature "${feature.id}" init failed: ${String(err)}`,
+                );
             }
         }
         initialized = true;

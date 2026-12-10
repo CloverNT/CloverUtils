@@ -1,5 +1,13 @@
 import type { Cleanup } from "@clovernt/sdk";
-import type { AntiRecallConfig, AntiRecallStreamEvent, CloverUtilsConfig, CoreAntiRecallOptions, CoreAntiRecallStatus, CoreRecallEvent, RecallNotice } from "../../shared";
+import type {
+    AntiRecallConfig,
+    AntiRecallStreamEvent,
+    CloverUtilsConfig,
+    CoreAntiRecallOptions,
+    CoreAntiRecallStatus,
+    CoreRecallEvent,
+    RecallNotice,
+} from "../../shared";
 
 import type { MainFeature, MainFeatureEnv } from "./types";
 import {
@@ -13,13 +21,10 @@ import {
 
 import { join } from "node:path";
 import {
-
     BRIDGE_RPC,
     BRIDGE_STREAM,
-
     CORE_BRIDGE_RPC,
     CORE_BRIDGE_STREAM,
-
 } from "../../shared";
 
 interface RawMessageLike {
@@ -84,7 +89,10 @@ function extractMsgList(payload: unknown): RawMessageLike[] | null {
         if (obj.msgRecord && typeof obj.msgRecord === "object") {
             return [obj.msgRecord as RawMessageLike];
         }
-        if (typeof obj.msgId === "string" && ("elements" in obj || "recallTime" in obj)) {
+        if (
+            typeof obj.msgId === "string"
+            && ("elements" in obj || "recallTime" in obj)
+        ) {
             return [obj];
         }
     }
@@ -106,7 +114,11 @@ export class AntiRecallFeature implements MainFeature {
 
     private env!: MainFeatureEnv;
     private readonly recalledNotices = new Map<string, RecallNotice>();
-    private readonly groupNameCache = new Map<string, { expiresAt: number; byUid: Map<string, string> }>();
+    private readonly groupNameCache = new Map<
+        string,
+        { expiresAt: number; byUid: Map<string, string> }
+    >();
+
     private readonly cleanups: Cleanup[] = [];
 
     private noticesFilePath = "";
@@ -160,30 +172,38 @@ export class AntiRecallFeature implements MainFeature {
     private connectNativeCoreUnit(): void {
         const { ctx } = this.env;
 
-        const readyEventId = ctx.events.on("core-hook-ready", (rawStatus: unknown) => {
-            this.applyCoreHookStatus(rawStatus as CoreAntiRecallStatus | undefined);
-            void this.syncNativeCoreConfig();
-        });
+        const readyEventId = ctx.events.on(
+            "core-hook-ready",
+            (rawStatus: unknown) => {
+                this.applyCoreHookStatus(rawStatus as CoreAntiRecallStatus | undefined);
+                void this.syncNativeCoreConfig();
+            },
+        );
         this.cleanups.push(() => {
             ctx.events.off(readyEventId);
         });
 
         try {
-            const subId = ctx.bridge.subscribe(CORE_BRIDGE_STREAM.RECALL_EVENT, batch => {
-                if (!Array.isArray(batch))
-                    return;
-                for (const item of batch) {
-                    if (item && typeof item === "object") {
-                        this.handleNativeRecallEvent(item as CoreRecallEvent);
+            const subId = ctx.bridge.subscribe(
+                CORE_BRIDGE_STREAM.RECALL_EVENT,
+                batch => {
+                    if (!Array.isArray(batch))
+                        return;
+                    for (const item of batch) {
+                        if (item && typeof item === "object") {
+                            this.handleNativeRecallEvent(item as CoreRecallEvent);
+                        }
                     }
-                }
-            });
+                },
+            );
             this.cleanups.push(() => {
                 ctx.bridge.unsubscribe(subId);
             });
         }
         catch (err) {
-            ctx.logger.error(`[AntiRecall] Failed to subscribe native recall stream: ${String(err)}`);
+            ctx.logger.error(
+                `[AntiRecall] Failed to subscribe native recall stream: ${String(err)}`,
+            );
             return;
         }
 
@@ -193,9 +213,9 @@ export class AntiRecallFeature implements MainFeature {
     private async bootstrapNativeCoreHandshake(): Promise<void> {
         await this.syncNativeCoreConfig();
         try {
-            const buffered = await this.env.ctx.bridge.call(
+            const buffered = (await this.env.ctx.bridge.call(
                 CORE_BRIDGE_RPC.DRAIN_BUFFERED_RECALLS,
-            ) as CoreRecallEvent[] | undefined;
+            )) as CoreRecallEvent[] | undefined;
             if (Array.isArray(buffered)) {
                 for (const ev of buffered) {
                     if (ev && typeof ev === "object") {
@@ -205,7 +225,9 @@ export class AntiRecallFeature implements MainFeature {
             }
         }
         catch (err) {
-            this.env.ctx.logger.debug(`[AntiRecall] Drain buffered recalls skipped: ${String(err)}`);
+            this.env.ctx.logger.debug(
+                `[AntiRecall] Drain buffered recalls skipped: ${String(err)}`,
+            );
         }
     }
 
@@ -221,16 +243,18 @@ export class AntiRecallFeature implements MainFeature {
         };
 
         try {
-            const status = await this.env.ctx.bridge.call(
+            const status = (await this.env.ctx.bridge.call(
                 CORE_BRIDGE_RPC.SYNC_ANTI_RECALL_CONFIG,
                 payload,
-            ) as CoreAntiRecallStatus | undefined;
+            )) as CoreAntiRecallStatus | undefined;
             this.applyCoreHookStatus(status);
         }
         catch (err) {
             this.env.stats.antiRecallHooked = false;
             this.env.stats.antiRecallTracelessHooked = false;
-            this.env.ctx.logger.debug(`[AntiRecall] Sync config to native unit skipped: ${String(err)}`);
+            this.env.ctx.logger.debug(
+                `[AntiRecall] Sync config to native unit skipped: ${String(err)}`,
+            );
         }
     }
 
@@ -252,9 +276,10 @@ export class AntiRecallFeature implements MainFeature {
             msgSeq: String(ev.msgSeq ?? existing?.msgSeq ?? ""),
             chatType: Number(ev.chatType ?? existing?.chatType ?? 0),
             peerUid: String(ev.peerUid ?? existing?.peerUid ?? ""),
-            recalledAt: Number(ev.recalledAt) > 0
-                ? Number(ev.recalledAt)
-                : Date.now(),
+            recalledAt:
+        Number(ev.recalledAt) > 0
+            ? Number(ev.recalledAt)
+            : Date.now(),
             operatorUid: String(ev.operatorUid ?? existing?.operatorUid ?? ""),
             operatorName: existing?.operatorName ?? "",
             origSenderUid: String(ev.origSenderUid ?? existing?.origSenderUid ?? ""),
@@ -289,7 +314,13 @@ export class AntiRecallFeature implements MainFeature {
             notice,
         });
 
-        if (notice.chatType === 2 && notice.isAdminRecall && notice.peerUid && notice.operatorUid && !notice.operatorName) {
+        if (
+            notice.chatType === 2
+            && notice.isAdminRecall
+            && notice.peerUid
+            && notice.operatorUid
+            && !notice.operatorName
+        ) {
             void this.enrichAdminOperatorName(notice);
         }
     }
@@ -304,7 +335,10 @@ export class AntiRecallFeature implements MainFeature {
             const now = Date.now();
             let cached = this.groupNameCache.get(groupId);
             if (!cached || cached.expiresAt <= now) {
-                const members = await this.env.ctx.nt.group.getMemberList(groupId, false);
+                const members = await this.env.ctx.nt.group.getMemberList(
+                    groupId,
+                    false,
+                );
                 const byUid = new Map<string, string>();
                 if (Array.isArray(members)) {
                     for (const m of members) {
@@ -333,9 +367,7 @@ export class AntiRecallFeature implements MainFeature {
                 notice: { ...liveNotice },
             });
         }
-        catch {
-            // Fall back to default admin badge label
-        }
+        catch {}
     }
 
     private setupRendererBridgeEndpoints(): void {
@@ -368,13 +400,19 @@ export class AntiRecallFeature implements MainFeature {
                 const msgList = extractMsgList(rawPayload);
                 if (!msgList)
                     return;
-                this.tagKnownRecalledMessages(msgList, this.env.config.get().antiRecall);
+                this.tagKnownRecalledMessages(
+                    msgList,
+                    this.env.config.get().antiRecall,
+                );
             }),
             ctx.ipc.intercept(HISTORY_QUERY_CMD_RE, {
                 onResponse: res => {
                     const msgList = extractMsgList(res);
                     if (msgList) {
-                        this.tagKnownRecalledMessages(msgList, this.env.config.get().antiRecall);
+                        this.tagKnownRecalledMessages(
+                            msgList,
+                            this.env.config.get().antiRecall,
+                        );
                     }
                     return res;
                 },
@@ -382,12 +420,21 @@ export class AntiRecallFeature implements MainFeature {
         );
     }
 
-    private tagKnownRecalledMessages(msgList: RawMessageLike[], cfg: AntiRecallConfig): void {
+    private tagKnownRecalledMessages(
+        msgList: RawMessageLike[],
+        cfg: AntiRecallConfig,
+    ): void {
         if (!cfg.enabled)
             return;
         for (const msg of msgList) {
-            if (!msg || typeof msg.msgId !== "string" || !msg.msgId || msg.__cloverRecalled)
+            if (
+                !msg
+                || typeof msg.msgId !== "string"
+                || !msg.msgId
+                || msg.__cloverRecalled
+            ) {
                 continue;
+            }
             const knownNotice = this.recalledNotices.get(msg.msgId);
             if (knownNotice) {
                 msg.__cloverRecalled = knownNotice;
@@ -416,7 +463,9 @@ export class AntiRecallFeature implements MainFeature {
                 }
             }
             catch (err) {
-                this.env.ctx.logger.warn(`Failed to read anti-recall notices file: ${String(err)}`);
+                this.env.ctx.logger.warn(
+                    `Failed to read anti-recall notices file: ${String(err)}`,
+                );
             }
         }
 
@@ -447,7 +496,9 @@ export class AntiRecallFeature implements MainFeature {
             this.noticesDirty = false;
         }
         catch (err) {
-            this.env.ctx.logger.warn(`Failed to save anti-recall notices file: ${String(err)}`);
+            this.env.ctx.logger.warn(
+                `Failed to save anti-recall notices file: ${String(err)}`,
+            );
         }
     }
 
@@ -456,7 +507,9 @@ export class AntiRecallFeature implements MainFeature {
             this.env.ctx.bridge.pushStream(BRIDGE_STREAM.ANTI_RECALL_EVENT, event);
         }
         catch (err) {
-            this.env.ctx.logger.debug(`Failed to push anti-recall event: ${String(err)}`);
+            this.env.ctx.logger.debug(
+                `Failed to push anti-recall event: ${String(err)}`,
+            );
         }
     }
 }

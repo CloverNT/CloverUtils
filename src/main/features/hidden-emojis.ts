@@ -1,5 +1,9 @@
 import type { Cleanup } from "@clovernt/sdk";
-import type { ClassicSysFaceEntry, ClassicUnicodeEmojiEntry, HiddenEmojisConfig } from "../../shared";
+import type {
+    ClassicSysFaceEntry,
+    ClassicUnicodeEmojiEntry,
+    HiddenEmojisConfig,
+} from "../../shared";
 
 import type { MainFeature, MainFeatureEnv } from "./types";
 import { Buffer } from "node:buffer";
@@ -19,7 +23,6 @@ import {
     BRIDGE_RPC,
     CLASSIC_SYSFACE_CATALOG,
     CLASSIC_UNICODE_EMOJI_CATALOG,
-
 } from "../../shared";
 
 interface SysEmojiItem {
@@ -107,7 +110,6 @@ interface HttpDownloadOutcome {
     notFound: boolean;
 }
 
-const LEGACY_STORAGE_UNAVAILABLE_KEY = "hiddenEmojis.unavailableIds";
 const STORAGE_UNAVAILABLE_KEY = "hiddenEmojis.unavailableIds.v2";
 const STORAGE_SERVER_DISCOVERED_KEY = "hiddenEmojis.serverDiscovered.v1";
 const STORAGE_SERVER_ABSENT_KEY = "hiddenEmojis.serverAbsent.v1";
@@ -146,7 +148,10 @@ const qzoneHttpsAgent = new https.Agent({
 });
 
 function makeSyntheticSysEmoji(entry: ClassicSysFaceEntry): SysEmojiItem {
-    const isSuper = entry.aniType === 1 && Boolean(entry.aniPackId) && Boolean(entry.aniStickerId);
+    const isSuper
+        = entry.aniType === 1
+            && Boolean(entry.aniPackId)
+            && Boolean(entry.aniStickerId);
     return {
         emojiId: entry.id,
         describe: entry.describe.startsWith("/")
@@ -163,7 +168,9 @@ function makeSyntheticSysEmoji(entry: ClassicSysFaceEntry): SysEmojiItem {
     };
 }
 
-function makeSyntheticUnicodeEmoji(entry: ClassicUnicodeEmojiEntry): SysEmojiItem {
+function makeSyntheticUnicodeEmoji(
+    entry: ClassicUnicodeEmojiEntry,
+): SysEmojiItem {
     return {
         emojiId: entry.id,
         describe: entry.describe.startsWith("/")
@@ -186,9 +193,9 @@ function sanitizeDiscoveredSysEmoji(raw: SysEmojiItem): SysEmojiItem {
         ? raw.describe.trim()
         : "";
     const describe = rawDesc
-        ? (rawDesc.startsWith("/")
-                ? rawDesc
-                : `/${rawDesc}`)
+        ? rawDesc.startsWith("/")
+            ? rawDesc
+            : `/${rawDesc}`
         : `/${id}`;
     return {
         emojiId: id,
@@ -199,24 +206,28 @@ function sanitizeDiscoveredSysEmoji(raw: SysEmojiItem): SysEmojiItem {
         qcid: typeof raw.qcid === "number"
             ? raw.qcid
             : 0,
-        emojiType: typeof raw.emojiType === "number"
-            ? raw.emojiType
-            : SYS_EMOJI_TYPE_NORMAL,
-        aniStickerPackId: typeof raw.aniStickerPackId === "number"
-            ? raw.aniStickerPackId
-            : 0,
+        emojiType:
+      typeof raw.emojiType === "number"
+          ? raw.emojiType
+          : SYS_EMOJI_TYPE_NORMAL,
+        aniStickerPackId:
+      typeof raw.aniStickerPackId === "number"
+          ? raw.aniStickerPackId
+          : 0,
         aniStickerId: typeof raw.aniStickerId === "number"
             ? raw.aniStickerId
             : 0,
         associateWords: Array.isArray(raw.associateWords)
             ? raw.associateWords
             : [],
-        animationWidth: typeof raw.animationWidth === "number"
-            ? raw.animationWidth
-            : 0,
-        animationHeigh: typeof raw.animationHeigh === "number"
-            ? raw.animationHeigh
-            : 0,
+        animationWidth:
+      typeof raw.animationWidth === "number"
+          ? raw.animationWidth
+          : 0,
+        animationHeigh:
+      typeof raw.animationHeigh === "number"
+          ? raw.animationHeigh
+          : 0,
         startTime: "0",
         endTime: "0",
         isHide: false,
@@ -265,10 +276,12 @@ function isNonEmptyFile(filePath: string): boolean {
 function isValidImageBuffer(buf: Buffer): boolean {
     if (buf.length <= 32)
         return false;
-    // PNG: 89 50 4E 47 | GIF: 47 49 46 38 | WebP: 52 49 46 46
-    const isPng = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47;
-    const isGif = buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38;
-    const isRiff = buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46;
+    const isPng
+        = buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4E && buf[3] === 0x47;
+    const isGif
+        = buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38;
+    const isRiff
+        = buf[0] === 0x52 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x46;
     return isPng || isGif || isRiff;
 }
 
@@ -279,16 +292,20 @@ function writeAtomicFile(targetPath: string, data: Buffer): void {
     renameSync(tmpPath, targetPath);
 }
 
-function extractDownloadEmojiId(payload: readonly unknown[] | undefined): string | undefined {
+function extractDownloadEmojiId(
+    payload: readonly unknown[] | undefined,
+): string | undefined {
     if (!payload || payload.length === 0)
         return undefined;
     const first = payload[0];
     if (!first || typeof first !== "object")
         return undefined;
     const rec = first as Record<string, unknown>;
-    const req = (rec.req && typeof rec.req === "object"
-        ? rec.req
-        : rec) as Record<string, unknown>;
+    const req = (
+        rec.req && typeof rec.req === "object"
+            ? rec.req
+            : rec
+    ) as Record<string, unknown>;
     if (typeof req.emojiId === "string" && req.emojiId) {
         return req.emojiId;
     }
@@ -320,7 +337,10 @@ function normalizeStaticOnlyPathInfo(info: EmojiPathInfo | undefined): void {
     if (!isNonEmptyFile(pngFile))
         return;
 
-    if (info.type !== SYS_EMOJI_TYPE_EMOJI && (!apngDir || !isNonEmptyFile(join(apngDir, `${id}.png`)))) {
+    if (
+        info.type !== SYS_EMOJI_TYPE_EMOJI
+        && (!apngDir || !isNonEmptyFile(join(apngDir, `${id}.png`)))
+    ) {
         info.apngDirPath = pngDir;
     }
 }
@@ -340,7 +360,10 @@ function isUnicodeEmojiGroup(group: SysEmojiGroup): boolean {
     );
 }
 
-function fetchHttpsBuffer(url: string, timeoutMs = 7000): Promise<HttpDownloadOutcome> {
+function fetchHttpsBuffer(
+    url: string,
+    timeoutMs = 7000,
+): Promise<HttpDownloadOutcome> {
     return new Promise(resolve => {
         let settled = false;
         const finish = (outcome: HttpDownloadOutcome): void => {
@@ -442,7 +465,11 @@ export class HiddenEmojisFeature implements MainFeature {
     private storageDirty = false;
     private storageFlushTimer: NodeJS.Timeout | null = null;
 
-    private readonly inflightCdnDownloads = new Map<string, Promise<EmojiPathInfo | null>>();
+    private readonly inflightCdnDownloads = new Map<
+        string,
+        Promise<EmojiPathInfo | null>
+    >();
+
     private readonly cdnSemaphore = new AsyncSemaphore(CDN_DOWNLOAD_CONCURRENCY);
     private readonly cleanups: Cleanup[] = [];
     private disposed = false;
@@ -462,53 +489,61 @@ export class HiddenEmojisFeature implements MainFeature {
                 this.serverAbsent.clear();
                 this.saveUnavailableCache();
                 this.flushDiscoveryStorageSync();
-                env.ctx.logger.info(`Cleared ${cleared} cached unavailable/absent emoji record(s)`);
+                env.ctx.logger.info(
+                    `Cleared ${cleared} cached unavailable/absent emoji record(s)`,
+                );
                 return { cleared };
             },
             { exposure: "renderer" },
         );
 
         this.cleanups.push(
-            env.ctx.ipc.intercept<unknown[], FullSysEmojisResult>("fetchFullSysEmojis", {
-                onResponse: async res => {
-                    const cfg = this.env.config.get().hiddenEmojis;
-                    if (cfg.enabled) {
-                        await this.prepareAndPatchFullSysEmojisResponse(res, cfg);
-                    }
-                    return res;
-                },
-            }),
-            env.ctx.ipc.intercept<unknown[], DownloadEmojiResult>("downloadBaseEmojiById", {
-                onRequest: (args, ipcCtx) => {
-                    if (!this.env.config.get().hiddenEmojis.enabled)
-                        return;
-                    const requestedId = extractDownloadEmojiId(args);
-                    if (!requestedId)
-                        return;
-                    const fallbackEntry = FALLBACK_CDN_CATALOG.get(requestedId);
-                    if (!fallbackEntry)
-                        return;
-                    const staged = this.getExistingStagedPathInfo(fallbackEntry);
-                    if (staged) {
-                        ipcCtx.respond({
-                            result: 0,
-                            errMsg: "",
-                            rsp: structuredClone(fallbackEntry.syntheticItem),
-                            info: staged,
-                        });
-                    }
-                },
-                onResponse: async (res, args) => {
-                    const cfg = this.env.config.get().hiddenEmojis;
-                    if (!cfg.enabled)
+            env.ctx.ipc.intercept<unknown[], FullSysEmojisResult>(
+                "fetchFullSysEmojis",
+                {
+                    onResponse: async res => {
+                        const cfg = this.env.config.get().hiddenEmojis;
+                        if (cfg.enabled) {
+                            await this.prepareAndPatchFullSysEmojisResponse(res, cfg);
+                        }
                         return res;
-                    return this.patchDownloadSingleEmojiResponse(
-                        res,
-                        extractDownloadEmojiId(args),
-                        cfg,
-                    );
+                    },
                 },
-            }),
+            ),
+            env.ctx.ipc.intercept<unknown[], DownloadEmojiResult>(
+                "downloadBaseEmojiById",
+                {
+                    onRequest: (args, ipcCtx) => {
+                        if (!this.env.config.get().hiddenEmojis.enabled)
+                            return;
+                        const requestedId = extractDownloadEmojiId(args);
+                        if (!requestedId)
+                            return;
+                        const fallbackEntry = FALLBACK_CDN_CATALOG.get(requestedId);
+                        if (!fallbackEntry)
+                            return;
+                        const staged = this.getExistingStagedPathInfo(fallbackEntry);
+                        if (staged) {
+                            ipcCtx.respond({
+                                result: 0,
+                                errMsg: "",
+                                rsp: structuredClone(fallbackEntry.syntheticItem),
+                                info: staged,
+                            });
+                        }
+                    },
+                    onResponse: async (res, args) => {
+                        const cfg = this.env.config.get().hiddenEmojis;
+                        if (!cfg.enabled)
+                            return res;
+                        return this.patchDownloadSingleEmojiResponse(
+                            res,
+                            extractDownloadEmojiId(args),
+                            cfg,
+                        );
+                    },
+                },
+            ),
             env.ctx.ipc.intercept("getBaseEmojiPathByIds", {
                 onResponse: res => {
                     if (this.env.config.get().hiddenEmojis.enabled) {
@@ -553,42 +588,53 @@ export class HiddenEmojisFeature implements MainFeature {
     private loadPersistentState(): void {
         const now = Date.now();
 
-        if (this.env.ctx.storage.get(LEGACY_STORAGE_UNAVAILABLE_KEY) !== undefined) {
-            this.env.ctx.storage.delete(LEGACY_STORAGE_UNAVAILABLE_KEY);
-        }
-
-        const rawUnavail = this.env.ctx.storage.get(STORAGE_UNAVAILABLE_KEY) as TimestampRecord | undefined;
+        const rawUnavail = this.env.ctx.storage.get(STORAGE_UNAVAILABLE_KEY) as
+            | TimestampRecord
+            | undefined;
         this.unavailableIds.clear();
         if (rawUnavail && typeof rawUnavail === "object") {
             for (const [id, ts] of Object.entries(rawUnavail)) {
-                if (typeof ts === "number" && now - ts < UNAVAILABLE_TTL_MS && !RETIRED_DEAD_EMOJI_IDS.has(id)) {
+                if (
+                    typeof ts === "number"
+                    && now - ts < UNAVAILABLE_TTL_MS
+                    && !RETIRED_DEAD_EMOJI_IDS.has(id)
+                ) {
                     this.unavailableIds.set(id, ts);
                 }
             }
         }
         this.env.stats.unavailableEmojiCount = this.unavailableIds.size;
 
-        const rawDiscovered = this.env.ctx.storage.get(STORAGE_SERVER_DISCOVERED_KEY) as DiscoveredCatalogRecord | undefined;
+        const rawDiscovered = this.env.ctx.storage.get(
+            STORAGE_SERVER_DISCOVERED_KEY,
+        ) as DiscoveredCatalogRecord | undefined;
         this.serverDiscovered.clear();
         if (rawDiscovered && typeof rawDiscovered === "object") {
             for (const [id, item] of Object.entries(rawDiscovered)) {
-                if (item && typeof item === "object" && typeof item.emojiId === "string") {
+                if (
+                    item
+                    && typeof item === "object"
+                    && typeof item.emojiId === "string"
+                ) {
                     this.serverDiscovered.set(id, sanitizeDiscoveredSysEmoji(item));
                     this.noteNumericEmojiId(id);
                 }
             }
         }
 
-        const rawAbsent = this.env.ctx.storage.get(STORAGE_SERVER_ABSENT_KEY) as TimestampRecord | undefined;
+        const rawAbsent = this.env.ctx.storage.get(STORAGE_SERVER_ABSENT_KEY) as
+            | TimestampRecord
+            | undefined;
         this.serverAbsent.clear();
         if (rawAbsent && typeof rawAbsent === "object") {
             for (const [id, ts] of Object.entries(rawAbsent)) {
                 if (typeof ts !== "number")
                     continue;
                 const numId = Number(id);
-                const ttl = Number.isFinite(numId) && numId >= ABSENT_TAIL_ID_THRESHOLD
-                    ? ABSENT_TAIL_TTL_MS
-                    : ABSENT_HISTORICAL_TTL_MS;
+                const ttl
+                    = Number.isFinite(numId) && numId >= ABSENT_TAIL_ID_THRESHOLD
+                        ? ABSENT_TAIL_TTL_MS
+                        : ABSENT_HISTORICAL_TTL_MS;
                 if (now - ts < ttl) {
                     this.serverAbsent.set(id, ts);
                 }
@@ -600,7 +646,11 @@ export class HiddenEmojisFeature implements MainFeature {
         if (!/^\d+$/.test(id))
             return;
         const n = Number(id);
-        if (Number.isFinite(n) && n > this.highestSeenNumericId && n <= MAX_SERVER_PROBE_CEILING) {
+        if (
+            Number.isFinite(n)
+            && n > this.highestSeenNumericId
+            && n <= MAX_SERVER_PROBE_CEILING
+        ) {
             this.highestSeenNumericId = n;
         }
     }
@@ -656,12 +706,15 @@ export class HiddenEmojisFeature implements MainFeature {
         this.saveUnavailableCache();
     }
 
-    private learnSystemResourceDirFromInfo(info: EmojiPathInfo | undefined): void {
+    private learnSystemResourceDirFromInfo(
+        info: EmojiPathInfo | undefined,
+    ): void {
         if (this.emojiSystemResourceDir || !info || typeof info !== "object")
             return;
-        const pngDir = typeof info.pngDirPath === "string"
-            ? info.pngDirPath.trim()
-            : "";
+        const pngDir
+            = typeof info.pngDirPath === "string"
+                ? info.pngDirPath.trim()
+                : "";
         if (!pngDir)
             return;
         if (basename(pngDir).toLowerCase() !== "png")
@@ -673,7 +726,12 @@ export class HiddenEmojisFeature implements MainFeature {
         }
     }
 
-    private getPluginBackupPaths(id: string): { pngFile: string; apngFile: string; pngDir: string; apngDir: string } {
+    private getPluginBackupPaths(id: string): {
+        pngFile: string;
+        apngFile: string;
+        pngDir: string;
+        apngDir: string;
+    } {
         const safeBucket = encodeURIComponent(id);
         const baseDir = join(this.pluginEmojiCacheDir, safeBucket);
         const pngDir = join(baseDir, "png");
@@ -737,7 +795,9 @@ export class HiddenEmojisFeature implements MainFeature {
         }
     }
 
-    private getExistingStagedPathInfo(entry: FallbackCdnEntry): EmojiPathInfo | null {
+    private getExistingStagedPathInfo(
+        entry: FallbackCdnEntry,
+    ): EmojiPathInfo | null {
         if (this.emojiSystemResourceDir) {
             const sysIdDir = join(this.emojiSystemResourceDir, entry.id);
             const sysPngDir = join(sysIdDir, "png");
@@ -784,16 +844,19 @@ export class HiddenEmojisFeature implements MainFeature {
             emojiId: entry.id,
             type: entry.emojiType,
             pngDirPath: backup.pngDir,
-            apngDirPath: entry.emojiType === SYS_EMOJI_TYPE_EMOJI
-                ? ""
-                : (isNonEmptyFile(backup.apngFile)
-                        ? backup.apngDir
-                        : backup.pngDir),
+            apngDirPath:
+        entry.emojiType === SYS_EMOJI_TYPE_EMOJI
+            ? ""
+            : isNonEmptyFile(backup.apngFile)
+                ? backup.apngDir
+                : backup.pngDir,
             lottiDirPath: "",
         };
     }
 
-    private downloadClassicFromQzoneCdn(entry: FallbackCdnEntry): Promise<EmojiPathInfo | null> {
+    private downloadClassicFromQzoneCdn(
+        entry: FallbackCdnEntry,
+    ): Promise<EmojiPathInfo | null> {
         const cached = this.getExistingStagedPathInfo(entry);
         if (cached) {
             return Promise.resolve(cached);
@@ -804,54 +867,62 @@ export class HiddenEmojisFeature implements MainFeature {
             return inflight;
         }
 
-        const task = this.cdnSemaphore.run(async (): Promise<EmojiPathInfo | null> => {
-            const recheck = this.getExistingStagedPathInfo(entry);
-            if (recheck)
-                return recheck;
+        const task = this.cdnSemaphore
+            .run(async (): Promise<EmojiPathInfo | null> => {
+                const recheck = this.getExistingStagedPathInfo(entry);
+                if (recheck)
+                    return recheck;
 
-            if (!entry.qzoneCode)
-                return null;
+                if (!entry.qzoneCode)
+                    return null;
 
-            const pngUrl = `https://qzonestyle.gtimg.cn/qzone/em/e${entry.qzoneCode}.png`;
-            const gifUrl = `https://qzonestyle.gtimg.cn/qzone/em/e${entry.qzoneCode}.gif`;
+                const pngUrl = `https://qzonestyle.gtimg.cn/qzone/em/e${entry.qzoneCode}.png`;
+                const gifUrl = `https://qzonestyle.gtimg.cn/qzone/em/e${entry.qzoneCode}.gif`;
 
-            const [pngOutcome, gifOutcome] = await Promise.all([
-                fetchHttpsBuffer(pngUrl),
-                entry.isStatic || entry.emojiType === SYS_EMOJI_TYPE_EMOJI
-                    ? Promise.resolve<HttpDownloadOutcome>({ buffer: null, notFound: false })
-                    : fetchHttpsBuffer(gifUrl),
-            ]);
+                const [pngOutcome, gifOutcome] = await Promise.all([
+                    fetchHttpsBuffer(pngUrl),
+                    entry.isStatic || entry.emojiType === SYS_EMOJI_TYPE_EMOJI
+                        ? Promise.resolve<HttpDownloadOutcome>({
+                                buffer: null,
+                                notFound: false,
+                            })
+                        : fetchHttpsBuffer(gifUrl),
+                ]);
 
-            const staticBuf = pngOutcome.buffer ?? gifOutcome.buffer;
-            const animBuf = gifOutcome.buffer ?? pngOutcome.buffer;
+                const staticBuf = pngOutcome.buffer ?? gifOutcome.buffer;
+                const animBuf = gifOutcome.buffer ?? pngOutcome.buffer;
 
-            if (!staticBuf) {
-                const both404 = pngOutcome.notFound
-                    && (entry.isStatic || entry.emojiType === SYS_EMOJI_TYPE_EMOJI || gifOutcome.notFound);
-                if (both404) {
-                    this.markEmojiUnavailable(entry.id);
+                if (!staticBuf) {
+                    const both404
+                        = pngOutcome.notFound
+                            && (entry.isStatic
+                                || entry.emojiType === SYS_EMOJI_TYPE_EMOJI
+                                || gifOutcome.notFound);
+                    if (both404) {
+                        this.markEmojiUnavailable(entry.id);
+                    }
+                    return null;
                 }
-                return null;
-            }
 
-            try {
-                const backup = this.getPluginBackupPaths(entry.id);
-                writeAtomicFile(backup.pngFile, staticBuf);
-                if (entry.emojiType !== SYS_EMOJI_TYPE_EMOJI) {
-                    writeAtomicFile(backup.apngFile, animBuf ?? staticBuf);
+                try {
+                    const backup = this.getPluginBackupPaths(entry.id);
+                    writeAtomicFile(backup.pngFile, staticBuf);
+                    if (entry.emojiType !== SYS_EMOJI_TYPE_EMOJI) {
+                        writeAtomicFile(backup.apngFile, animBuf ?? staticBuf);
+                    }
+                    this.markEmojiAvailable(entry.id);
+                    return this.getExistingStagedPathInfo(entry);
                 }
-                this.markEmojiAvailable(entry.id);
-                return this.getExistingStagedPathInfo(entry);
-            }
-            catch (err) {
-                this.env.ctx.logger.warn(
-                    `[HiddenEmojis] Failed to stage classic emoji ${entry.id}: ${String(err)}`,
-                );
-                return null;
-            }
-        }).finally(() => {
-            this.inflightCdnDownloads.delete(entry.id);
-        });
+                catch (err) {
+                    this.env.ctx.logger.warn(
+                        `[HiddenEmojis] Failed to stage classic emoji ${entry.id}: ${String(err)}`,
+                    );
+                    return null;
+                }
+            })
+            .finally(() => {
+                this.inflightCdnDownloads.delete(entry.id);
+            });
 
         this.inflightCdnDownloads.set(entry.id, task);
         return task;
@@ -883,7 +954,8 @@ export class HiddenEmojisFeature implements MainFeature {
         if (emojiId) {
             const fallbackEntry = FALLBACK_CDN_CATALOG.get(emojiId);
             if (fallbackEntry) {
-                const stagedInfo = await this.downloadClassicFromQzoneCdn(fallbackEntry);
+                const stagedInfo
+                    = await this.downloadClassicFromQzoneCdn(fallbackEntry);
                 if (stagedInfo) {
                     return {
                         ...res,
@@ -954,7 +1026,9 @@ export class HiddenEmojisFeature implements MainFeature {
         }
     }
 
-    private async callKernelDownloadBaseEmoji(emojiId: string): Promise<DownloadEmojiResult | null> {
+    private async callKernelDownloadBaseEmoji(
+        emojiId: string,
+    ): Promise<DownloadEmojiResult | null> {
         if (!this.env.ctx.nt.isReady())
             return null;
 
@@ -993,7 +1067,9 @@ export class HiddenEmojisFeature implements MainFeature {
         }
     }
 
-    private triggerServerHiddenDiscovery(alreadyInPanels: ReadonlySet<string>): Promise<void> {
+    private triggerServerHiddenDiscovery(
+        alreadyInPanels: ReadonlySet<string>,
+    ): Promise<void> {
         if (this.activeDiscoveryPromise) {
             return this.activeDiscoveryPromise;
         }
@@ -1004,7 +1080,10 @@ export class HiddenEmojisFeature implements MainFeature {
 
             let maxTargetId = Math.min(
                 MAX_SERVER_PROBE_CEILING,
-                Math.max(MIN_SERVER_PROBE_MAX_ID, this.highestSeenNumericId + SERVER_PROBE_TAIL_MARGIN),
+                Math.max(
+                    MIN_SERVER_PROBE_MAX_ID,
+                    this.highestSeenNumericId + SERVER_PROBE_TAIL_MARGIN,
+                ),
             );
 
             const queued = new Set<number>();
@@ -1097,7 +1176,12 @@ export class HiddenEmojisFeature implements MainFeature {
         res: FullSysEmojisResult | undefined,
         cfg: HiddenEmojisConfig,
     ): Promise<void> {
-        if (!res || typeof res !== "object" || !res.rsp || typeof res.rsp !== "object") {
+        if (
+            !res
+            || typeof res !== "object"
+            || !res.rsp
+            || typeof res.rsp !== "object"
+        ) {
             return;
         }
 
@@ -1152,7 +1236,12 @@ export class HiddenEmojisFeature implements MainFeature {
         res: FullSysEmojisResult | undefined,
         cfg: HiddenEmojisConfig,
     ): void {
-        if (!res || typeof res !== "object" || !res.rsp || typeof res.rsp !== "object") {
+        if (
+            !res
+            || typeof res !== "object"
+            || !res.rsp
+            || typeof res.rsp !== "object"
+        ) {
             return;
         }
 
@@ -1220,8 +1309,12 @@ export class HiddenEmojisFeature implements MainFeature {
             const unicodeGroup = normalGroups.find(isUnicodeEmojiGroup);
             if (unicodeGroup && Array.isArray(unicodeGroup.SysEmojiList)) {
                 for (const entry of CLASSIC_UNICODE_EMOJI_CATALOG) {
-                    if (existingNormalIds.has(entry.id) || this.unavailableIds.has(entry.id))
+                    if (
+                        existingNormalIds.has(entry.id)
+                        || this.unavailableIds.has(entry.id)
+                    ) {
                         continue;
+                    }
                     existingNormalIds.add(entry.id);
                     unicodeGroup.SysEmojiList.push(makeSyntheticUnicodeEmoji(entry));
                     addedHiddenUnicodeCount += 1;
@@ -1302,9 +1395,12 @@ export class HiddenEmojisFeature implements MainFeature {
                     const id = String(item.emojiId);
                     if (RETIRED_DEAD_EMOJI_IDS.has(id))
                         continue;
-                    fullHiddenMap.set(id, cfg.unhideIsHide
-                        ? { ...item, isHide: false }
-                        : item);
+                    fullHiddenMap.set(
+                        id,
+                        cfg.unhideIsHide
+                            ? { ...item, isHide: false }
+                            : item,
+                    );
                 }
             }
 
@@ -1400,24 +1496,28 @@ export class HiddenEmojisFeature implements MainFeature {
             }
         }
 
-        const totalAdded = unhiddenCount
-            + addedSuperYellowCount
-            + addedSuperIpCount
-            + addedFullHiddenCount
-            + addedClassicCount
-            + addedCmShowCount
-            + addedHiddenUnicodeCount;
+        const totalAdded
+            = unhiddenCount
+                + addedSuperYellowCount
+                + addedSuperIpCount
+                + addedFullHiddenCount
+                + addedClassicCount
+                + addedCmShowCount
+                + addedHiddenUnicodeCount;
 
-        const summary = totalAdded > 0 || unlockedLimitedCount > 0
-            ? [
-                    totalAdded > 0
-                        ? `已补充 ${totalAdded} 个表情`
-                        : null,
-                    unlockedLimitedCount > 0
-                        ? `已开放 ${unlockedLimitedCount} 个限时分组`
-                        : null,
-                ].filter(Boolean).join("，")
-            : "已就绪";
+        const summary
+            = totalAdded > 0 || unlockedLimitedCount > 0
+                ? [
+                        totalAdded > 0
+                            ? `已补充 ${totalAdded} 个表情`
+                            : null,
+                        unlockedLimitedCount > 0
+                            ? `已开放 ${unlockedLimitedCount} 个限时分组`
+                            : null,
+                    ]
+                        .filter(Boolean)
+                        .join("，")
+                : "已就绪";
 
         this.env.stats.lastEmojiPatchSummary = summary;
         this.env.ctx.logger.info(

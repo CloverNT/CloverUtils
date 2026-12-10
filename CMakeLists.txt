@@ -131,7 +131,7 @@ include("${clovercore_SOURCE_DIR}/cmake/Libc++.cmake")
 
 if (WIN32 AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"
         AND NOT EXISTS "${LIBCXX_ROOT}/include/c++/v1/generator")
-    file(WRITE "${CMAKE_BINARY_DIR}/_libcxx_guard/generator" "// stub\n")
+    file(WRITE "${CMAKE_BINARY_DIR}/_libcxx_guard/generator" "\n")
     target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE "${CMAKE_BINARY_DIR}/_libcxx_guard")
 endif ()
 

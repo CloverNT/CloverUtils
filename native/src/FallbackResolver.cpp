@@ -70,7 +70,7 @@ namespace {
         const std::size_t count = textSize / sizeof(std::uint32_t);
         for (std::size_t i = 0; i + 1 < count; ++i) {
             const std::uint32_t w = words[i];
-            if ((w & 0x9F000000U) != 0x90000000U) { // ADRP
+            if ((w & 0x9F000000U) != 0x90000000U) {
                 continue;
             }
             std::int32_t imm = static_cast<std::int32_t>((((w >> 5U) & 0x7FFFFU) << 2U) | ((w >> 29U) & 3U));
@@ -87,7 +87,6 @@ namespace {
             const std::size_t   stop = std::min<std::size_t>(i + 6, count);
             for (std::size_t j = i + 1; j < stop; ++j) {
                 const std::uint32_t w2 = words[j];
-                // ADD Xd, Xn, #imm12 (unshifted)
                 if ((w2 & 0xFFC00000U) == 0x91000000U && ((w2 >> 5U) & 0x1FU) == rd) {
                     if (((w2 >> 10U) & 0xFFFU) == targetLo) {
                         hits.push_back(pc);
@@ -178,8 +177,6 @@ namespace {
             return funcs;
         }
         const auto* const hdr = reinterpret_cast<const std::uint8_t*>(ehBase);
-        // Standard Clang/GCC 64-bit .eh_frame_hdr: fde_count_enc = DW_EH_PE_udata4 (0x03),
-        // table_enc = DW_EH_PE_datarel | DW_EH_PE_sdata4 (0x3B).
         if (hdr[2] != 0x03U || hdr[3] != 0x3BU) {
             return funcs;
         }
@@ -207,7 +204,7 @@ namespace {
     }
 #endif
 
-} // namespace
+}
 
 auto resolveByStringXref(const Module& module, const std::string_view functionNameAnchor) noexcept -> Address {
     try {
@@ -258,4 +255,4 @@ auto resolveByStringXref(const Module& module, const std::string_view functionNa
     }
 }
 
-} // namespace CloverUtils::Core::Fallback
+}

@@ -1,11 +1,22 @@
-import type { Cleanup, CloverStyleHandle, CloverVueInstance } from "clover:renderer";
-import type { ChatInteractionConfig, CloverUtilsConfig, PokeStreamEvent } from "../../shared";
+import type {
+    Cleanup,
+    CloverStyleHandle,
+    CloverVueInstance,
+} from "clover:renderer";
+import type {
+    ChatInteractionConfig,
+    CloverUtilsConfig,
+    PokeStreamEvent,
+} from "../../shared";
 import type { RendererFeature } from "./types";
 
 import { dom, stores, ui, vue, webpack } from "clover:renderer";
 import { DEFAULT_CONFIG } from "../../shared";
 import { cloverUtilsApi, rendererLog } from "../bridge-client";
-import { disposeConfirmDialogHost, showConfirmDialog } from "../ui/confirm-dialog";
+import {
+    disposeConfirmDialogHost,
+    showConfirmDialog,
+} from "../ui/confirm-dialog";
 
 const STYLE_ID = "cloverutils-chat-interaction-styles";
 const WINDOW_SHAKE_CONFIRM_MS = 3500;
@@ -39,7 +50,6 @@ interface AuthStoreLike {
 
 interface GroupStoreLike {
     isManager?: boolean;
-    getMemberRoleByUid?: (uid: string) => number | undefined;
 }
 
 interface AioStoreLike {
@@ -54,31 +64,47 @@ interface AioStoreLike {
 }
 
 interface MsgElementLike {
+    elementId?: string;
     elementType?: number;
-    textElement?: { content?: string };
+    textElement?: {
+        content?: string;
+        atType?: number;
+        atUid?: string;
+        atNtUid?: string;
+    };
     picElement?: Record<string, unknown>;
-    faceElement?: { faceText?: string };
-    marketFaceElement?: { faceName?: string };
+    faceElement?: { faceText?: string; faceType?: number };
+    replyElement?: { senderUid?: string; senderUidStr?: string };
+    marketFaceElement?: {
+        faceName?: string;
+        emojiPackageId?: number;
+        emojiId?: string;
+    };
     pttElement?: Record<string, unknown>;
     videoElement?: Record<string, unknown>;
     fileElement?: { fileName?: string };
     arkElement?: Record<string, unknown>;
     multiForwardMsgElement?: Record<string, unknown>;
+    [key: string]: unknown;
 }
 
 interface MsgRecordLike {
     msgId?: string;
     msgSeq?: string;
     msgRandom?: string;
+    msgType?: number;
+    sendStatus?: number;
     chatType?: number;
     peerUid?: string;
     peerUin?: string;
+    peerName?: string;
     guildId?: string;
     senderUid?: string;
     senderUin?: string;
     sendMemberName?: string;
     sendNickName?: string;
     elements?: MsgElementLike[];
+    __cloverRecalled?: unknown;
     [key: string]: unknown;
 }
 
@@ -107,15 +133,145 @@ interface PokeServiceLike {
     canPoke?: (params: PokeSendParamsLike) => { success?: boolean } | undefined;
 }
 
+interface ContextMenuContextLike {
+    msgRecord?: MsgRecordLike;
+    element?: MsgElementLike;
+    sense?: string;
+    options?: {
+        sendable?: boolean;
+        [key: string]: unknown;
+    };
+}
+
+interface ContextMenuOptionsArgLike {
+    sendable?: boolean;
+    [key: string]: unknown;
+}
+
+interface MsgServiceLike {
+    sendMsgByMsgElements?: (params: {
+        peerUid?: string;
+        peerName?: string;
+        peerUin?: string;
+        chatType?: number;
+        msgElements: MsgElementLike[];
+    }) => Promise<unknown>;
+}
+
+interface ForwardTargetLike {
+    uid: string;
+    type: number;
+    groupCode?: string;
+}
+
+interface ForwardMsgServiceLike {
+    forwardMsg?: (params: {
+        msgRecords: MsgRecordLike[];
+        selectedList: ForwardTargetLike[];
+    }) => Promise<{ result?: number; errMsg?: string } | undefined>;
+}
+
 interface ContextMenuItemLike {
+    type?: number;
     text?: string;
     icon?: string;
-    handler?: (msgRecord: MsgRecordLike, ...rest: unknown[]) => unknown;
-    __cuEssenceWrapped?: boolean;
+    when?: (ctx: ContextMenuContextLike) => boolean;
+    handler?: (
+        msgRecord: MsgRecordLike,
+        element?: MsgElementLike,
+        opts?: ContextMenuOptionsArgLike,
+        ...rest: unknown[]
+    ) => unknown;
+    msgService?: MsgServiceLike;
+    forwardMsgService?: ForwardMsgServiceLike;
+    checkMarketFaceAuth?: (element?: MsgElementLike) => Promise<boolean>;
 }
 
 interface AnimatedAvatarElement extends HTMLElement {
     __cuPokeAnimation?: Animation | null;
+}
+
+const NON_REPEATABLE_MSG_TYPES = new Set<number>([
+    0, 1, 3, 5, 6, 10, 19, 20, 21, 27,
+]);
+
+function unwrapVueRaw<T>(val: T): T {
+    let cur: unknown = val;
+    while (cur && typeof cur === "object" && "__v_raw" in cur) {
+        const next = (cur as { __v_raw?: unknown }).__v_raw;
+        if (!next || next === cur)
+            break;
+        cur = next;
+    }
+    return cur as T;
+}
+
+function buildInlinePlusOneElements(
+    rawElements: MsgElementLike[],
+): MsgElementLike[] {
+    let working = rawElements;
+
+    if (working[0]?.elementType === 7) {
+        const replyEl = unwrapVueRaw(working[0]);
+        const replySenderUid = normalizeId(
+            replyEl.replyElement?.senderUid ?? replyEl.replyElement?.senderUidStr,
+        );
+        let rest = working.slice(1);
+
+        if (rest.length > 0 && rest[0]?.elementType === 1) {
+            const firstText = unwrapVueRaw(rest[0]).textElement;
+            const atUid = normalizeId(firstText?.atNtUid ?? firstText?.atUid);
+            const isAutoReplyAt
+                = firstText?.atType !== undefined
+                    && Number(firstText.atType) !== 0
+                    && (!replySenderUid || !atUid || atUid === replySenderUid);
+            if (isAutoReplyAt) {
+                rest = rest.slice(1);
+                if (
+                    rest.length > 0
+                    && rest[0]?.elementType === 1
+                    && (unwrapVueRaw(rest[0]).textElement?.content ?? "") === " "
+                ) {
+                    rest = rest.slice(1);
+                }
+            }
+        }
+
+        const hasMeaningfulRest = rest.some(el => {
+            const raw = unwrapVueRaw(el);
+            if (raw.elementType === 1) {
+                return Boolean((raw.textElement?.content ?? "").trim());
+            }
+            return raw.elementType === 6;
+        });
+        if (hasMeaningfulRest) {
+            working = rest;
+        }
+    }
+
+    return working.map(item => {
+        const rawEl = unwrapVueRaw(item);
+        const cloned: MsgElementLike = {};
+        for (const [key, val] of Object.entries(rawEl)) {
+            if (key === "elementId") {
+                cloned[key] = "";
+                continue;
+            }
+            const rawVal = unwrapVueRaw(val);
+            if (
+                rawVal
+                && typeof rawVal === "object"
+                && !Array.isArray(rawVal)
+                && !(rawVal instanceof Map)
+            ) {
+                cloned[key] = { ...(rawVal as Record<string, unknown>) };
+            }
+            else {
+                cloned[key] = rawVal;
+            }
+        }
+        return cloned;
+    });
 }
 
 function normalizeId(val: unknown): string {
@@ -137,8 +293,14 @@ function extractMsgRecordLight(el: Element | null): MsgRecordLike | null {
         for (const bag of [curInst.props, curInst.setupState]) {
             if (!bag || typeof bag !== "object")
                 continue;
-            const candidate = (bag.msgRecord ?? bag.message ?? bag.msg) as MsgRecordLike | undefined;
-            if (candidate && typeof candidate === "object" && ("senderUid" in candidate || "msgId" in candidate)) {
+            const candidate = (bag.msgRecord ?? bag.message ?? bag.msg) as
+                | MsgRecordLike
+                | undefined;
+            if (
+                candidate
+                && typeof candidate === "object"
+                && ("senderUid" in candidate || "msgId" in candidate)
+            ) {
                 return candidate;
             }
         }
@@ -163,8 +325,11 @@ function stripAutoReplyAtItems(items: unknown[]): unknown[] {
             continue;
         }
         const rec = cur as Record<string, unknown>;
-        const isAtItem = rec.atType !== undefined
-            || (typeof rec.uid === "string" && typeof rec.content === "string" && rec.content.startsWith("@"));
+        const isAtItem
+            = rec.atType !== undefined
+                || (typeof rec.uid === "string"
+                    && typeof rec.content === "string"
+                    && rec.content.startsWith("@"));
         if (isAtItem) {
             const next = items[i + 1];
             if (
@@ -182,7 +347,9 @@ function stripAutoReplyAtItems(items: unknown[]): unknown[] {
     return out;
 }
 
-function summarizeMessagePreview(msg: MsgRecordLike | null | undefined): string {
+function summarizeMessagePreview(
+    msg: MsgRecordLike | null | undefined,
+): string {
     const elements = msg?.elements;
     if (!Array.isArray(elements) || elements.length === 0)
         return "";
@@ -204,9 +371,11 @@ function summarizeMessagePreview(msg: MsgRecordLike | null | undefined): string 
             parts.push(el.faceElement.faceText || "[表情]");
         }
         else if (el.fileElement) {
-            parts.push(el.fileElement.fileName
-                ? `[文件] ${el.fileElement.fileName}`
-                : "[文件]");
+            parts.push(
+                el.fileElement.fileName
+                    ? `[文件] ${el.fileElement.fileName}`
+                    : "[文件]",
+            );
         }
         else if (el.videoElement) {
             parts.push("[视频]");
@@ -247,16 +416,21 @@ function buildTumblerSpringKeyframes(direction: 1 | -1): Keyframe[] {
             }
             else {
                 const s = (u - peakOffset) / (1 - peakOffset);
-                angle = maxAngleDeg * Math.exp(-2.85 * s) * (1 - s ** 3) * Math.cos(3.5 * Math.PI * s);
+                angle
+                    = maxAngleDeg
+                        * Math.exp(-2.85 * s)
+                        * (1 - s ** 3)
+                        * Math.cos(3.5 * Math.PI * s);
             }
         }
 
         const signedAngle = direction * angle;
         frames.push({
             offset: u,
-            transform: i === 0 || i === steps
-                ? "rotate(0deg)"
-                : `rotate(${signedAngle.toFixed(2)}deg)`,
+            transform:
+        i === 0 || i === steps
+            ? "rotate(0deg)"
+            : `rotate(${signedAngle.toFixed(2)}deg)`,
         });
     }
 
@@ -271,7 +445,9 @@ function playTumblerSpringAnimation(avatarSpan: HTMLElement): void {
     target.__cuPokeAnimation?.cancel();
 
     const isRightAligned = Boolean(
-        avatarSpan.closest(".message-container--align-right, .message-container--self"),
+        avatarSpan.closest(
+            ".message-container--align-right, .message-container--self",
+        ),
     );
     const frames = isRightAligned ? RIGHT_TUMBLER_FRAMES : LEFT_TUMBLER_FRAMES;
 
@@ -316,12 +492,10 @@ export class ChatInteractionFeature implements RendererFeature {
     private authStore: AuthStoreLike | null = null;
     private groupStore: GroupStoreLike | null = null;
     private aioStore: AioStoreLike | null = null;
-    private fallbackSelfUin = "";
 
     private styleHandle: CloverStyleHandle | null = null;
     private stopPokeStream: Cleanup | null = null;
     private readonly cleanups: Cleanup[] = [];
-    private readonly essenceItemCleanups: Cleanup[] = [];
 
     private armedShakePeerKey = "";
     private armedShakeTimer = 0;
@@ -351,7 +525,7 @@ export class ChatInteractionFeature implements RendererFeature {
         this.ensureStyle();
         this.installPassiveStoreWatchers();
         this.installDomTrackers();
-        void this.bootstrapAccountAndPokeStream();
+        void this.subscribePokeStream();
     }
 
     onConfigChange(next: CloverUtilsConfig): void {
@@ -369,9 +543,6 @@ export class ChatInteractionFeature implements RendererFeature {
         this.stopPokeStream?.();
         this.stopPokeStream = null;
 
-        for (const off of this.essenceItemCleanups.splice(0).toReversed()) {
-            off();
-        }
         for (const off of this.cleanups.splice(0).toReversed()) {
             off();
         }
@@ -402,7 +573,7 @@ export class ChatInteractionFeature implements RendererFeature {
             ),
             stores.onReady<GroupStoreLike>(
                 {
-                    props: ["getMemberRoleByUid"],
+                    props: ["isManager", "isGroupEssenceMsg"],
                 },
                 store => {
                     this.groupStore = store;
@@ -424,7 +595,8 @@ export class ChatInteractionFeature implements RendererFeature {
             const target = ev.target instanceof Element
                 ? ev.target
                 : null;
-            const avatarSpan = target?.closest<HTMLElement>(".message-container .avatar-span") ?? null;
+            const avatarSpan
+                = target?.closest<HTMLElement>(".message-container .avatar-span") ?? null;
             if (avatarSpan) {
                 this.lastContextAvatarEl = avatarSpan;
                 this.lastContextAvatarAt = Date.now();
@@ -435,9 +607,10 @@ export class ChatInteractionFeature implements RendererFeature {
             const target = ev.target instanceof Element
                 ? ev.target
                 : null;
-            const btn = target?.closest<HTMLElement>(
-                "[aria-label*=\"窗口抖动\"], [title*=\"窗口抖动\"], .bar-icon, button",
-            ) ?? null;
+            const btn
+                = target?.closest<HTMLElement>(
+                    "[aria-label*=\"窗口抖动\"], [title*=\"窗口抖动\"], .bar-icon, button",
+                ) ?? null;
             if (btn) {
                 this.lastPointerBtnEl = btn;
                 this.lastPointerAt = Date.now();
@@ -453,59 +626,29 @@ export class ChatInteractionFeature implements RendererFeature {
     }
 
     private installReplyAtHooks(): void {
-        const isSuppressActive = (): boolean => !this.disposed && this.config.suppressReplyAt;
-
-        const wrapGetReplyItems = (
-            orig: (this: MsgStoreLike, msgRecord: MsgRecordLike) => Promise<unknown[]>,
-        ) => {
-            const wrapped = async function (this: MsgStoreLike, msgRecord: MsgRecordLike): Promise<unknown[]> {
-                const items = await orig.call(this, msgRecord);
-                if (!isSuppressActive() || !Array.isArray(items)) {
-                    return items;
-                }
-                return stripAutoReplyAtItems(items);
-            };
-            (wrapped as { __cuReplyPatched?: boolean }).__cuReplyPatched = true;
-            return wrapped;
-        };
+        const isSuppressActive = (): boolean =>
+            !this.disposed && this.config.suppressReplyAt;
 
         this.cleanups.push(
             webpack.patchProto<MsgStoreLike, [MsgRecordLike], Promise<unknown[]>>(
                 {
-                    label: "msg-store-reply-items",
-                    code: ["getReplyItems", "setInsertItems"],
                     proto: ["getReplyItems", "setInsertItems", "reply"],
                 },
                 "getReplyItems",
-                wrapGetReplyItems,
-            ),
-            stores.onReady<MsgStoreLike>(
-                {
-                    props: ["getReplyItems", "setInsertItems", "reply"],
-                },
-                store => {
-                    const proto = Object.getPrototypeOf(store) as MsgStoreLike | null;
-                    const target = proto && typeof proto.getReplyItems === "function"
-                        ? proto
-                        : store;
-                    const orig = target.getReplyItems;
-                    if (typeof orig !== "function")
-                        return;
-                    if ((orig as { __cuReplyPatched?: boolean }).__cuReplyPatched)
-                        return;
-
-                    const patched = wrapGetReplyItems(orig);
-                    target.getReplyItems = patched;
-                    return () => {
-                        if (target.getReplyItems === patched) {
-                            target.getReplyItems = orig;
+                orig =>
+                    async function (
+                        this: MsgStoreLike,
+                        msgRecord: MsgRecordLike,
+                    ): Promise<unknown[]> {
+                        const items = await orig.call(this, msgRecord);
+                        if (!isSuppressActive() || !Array.isArray(items)) {
+                            return items;
                         }
-                    };
-                },
+                        return stripAutoReplyAtItems(items);
+                    },
             ),
             vue.onComponent(
                 {
-                    label: "guild-reply-input",
                     props: ["curGuildId", "curChannelId"],
                     where: (inst: CloverVueInstance) =>
                         typeof inst.proxy?.replyTo === "function"
@@ -514,15 +657,25 @@ export class ChatInteractionFeature implements RendererFeature {
                 {
                     created(inst) {
                         const vm = inst.proxy as {
-                            replyTo?: ((target: unknown) => void) & { __cuGuildReplyPatched?: boolean };
+                            replyTo?: ((target: unknown) => void) & {
+                                __cuGuildReplyPatched?: boolean;
+                            };
                             replyInfo?: unknown;
                             editor?: { focus?: () => void };
                         } | null;
                         const origReplyTo = vm?.replyTo;
-                        if (!vm || typeof origReplyTo !== "function" || origReplyTo.__cuGuildReplyPatched)
+                        if (
+                            !vm
+                            || typeof origReplyTo !== "function"
+                            || origReplyTo.__cuGuildReplyPatched
+                        ) {
                             return;
+                        }
 
-                        const wrapped = function (this: typeof vm, replyTarget: unknown): void {
+                        const wrapped = function (
+                            this: typeof vm,
+                            replyTarget: unknown,
+                        ): void {
                             if (!isSuppressActive()) {
                                 origReplyTo.call(this, replyTarget);
                                 return;
@@ -539,47 +692,55 @@ export class ChatInteractionFeature implements RendererFeature {
     }
 
     private installWindowShakeHook(): void {
-        const isConfirmShakeActive = (): boolean => !this.disposed && this.config.confirmWindowShake;
-        const consumeOrArm = (peerKey: string): boolean => this.consumeOrArmWindowShake(peerKey);
+        const isConfirmShakeActive = (): boolean =>
+            !this.disposed && this.config.confirmWindowShake;
+        const consumeOrArm = (peerKey: string): boolean =>
+            this.consumeOrArmWindowShake(peerKey);
 
         this.cleanups.push(
-            webpack.patchProto<WindowShakeControllerLike, unknown[], Promise<unknown>>(
+            webpack.patchProto<
+                WindowShakeControllerLike,
+                unknown[],
+                Promise<unknown>
+            >(
                 {
-                    label: "aio-window-shake",
-                    code: ["handleWindowShake"],
                     proto: ["handleWindowShake"],
                 },
                 "handleWindowShake",
-                orig => async function (this: WindowShakeControllerLike, ...args: unknown[]): Promise<unknown> {
-                    if (!isConfirmShakeActive()) {
-                        return orig.apply(this, args);
-                    }
-
-                    const curAio = this.aioStore?.curAioData;
-                    const chatType = curAio?.chatType;
-                    if (chatType !== undefined && Number(chatType) !== 1) {
-                        return orig.apply(this, args);
-                    }
-
-                    if (this.networkStore?.isOffNetwork) {
-                        return orig.apply(this, args);
-                    }
-
-                    const peerUid = normalizeId(curAio?.header?.uid);
-                    if (peerUid && this.lastSendTimestamp instanceof Map) {
-                        const prevTs = this.lastSendTimestamp.get(peerUid);
-                        if (typeof prevTs === "number" && Date.now() - prevTs < 10_000) {
+                orig =>
+                    async function (
+                        this: WindowShakeControllerLike,
+                        ...args: unknown[]
+                    ): Promise<unknown> {
+                        if (!isConfirmShakeActive()) {
                             return orig.apply(this, args);
                         }
-                    }
 
-                    const peerKey = peerUid || "__c2c_shake__";
-                    if (!consumeOrArm(peerKey)) {
-                        return undefined;
-                    }
+                        const curAio = this.aioStore?.curAioData;
+                        const chatType = curAio?.chatType;
+                        if (chatType !== undefined && Number(chatType) !== 1) {
+                            return orig.apply(this, args);
+                        }
 
-                    return orig.apply(this, args);
-                },
+                        if (this.networkStore?.isOffNetwork) {
+                            return orig.apply(this, args);
+                        }
+
+                        const peerUid = normalizeId(curAio?.header?.uid);
+                        if (peerUid && this.lastSendTimestamp instanceof Map) {
+                            const prevTs = this.lastSendTimestamp.get(peerUid);
+                            if (typeof prevTs === "number" && Date.now() - prevTs < 10_000) {
+                                return orig.apply(this, args);
+                            }
+                        }
+
+                        const peerKey = peerUid || "__c2c_shake__";
+                        if (!consumeOrArm(peerKey)) {
+                            return undefined;
+                        }
+
+                        return orig.apply(this, args);
+                    },
             ),
         );
     }
@@ -593,7 +754,10 @@ export class ChatInteractionFeature implements RendererFeature {
         this.clearArmedWindowShake();
         this.armedShakePeerKey = peerKey;
 
-        if (this.lastPointerBtnEl?.isConnected && Date.now() - this.lastPointerAt < 1500) {
+        if (
+            this.lastPointerBtnEl?.isConnected
+            && Date.now() - this.lastPointerAt < 1500
+        ) {
             this.armedShakeBtnEl = this.lastPointerBtnEl;
             this.armedShakeBtnEl.classList.add("cu-shake-btn-armed");
         }
@@ -624,7 +788,7 @@ export class ChatInteractionFeature implements RendererFeature {
             !this.disposed
             && this.config.confirmGroupAdminRecall
             && Number(msgRecord?.chatType) === 2
-            && this.isCurrentUserGroupAdmin(msgRecord);
+            && this.isCurrentUserGroupAdmin();
 
         const shouldConfirmEssence = (msgRecord: MsgRecordLike): boolean =>
             !this.disposed
@@ -636,63 +800,79 @@ export class ChatInteractionFeature implements RendererFeature {
         this.cleanups.push(
             webpack.patchProto<unknown, [MsgRecordLike], Promise<unknown>>(
                 {
-                    label: "msg-service-group-recall",
-                    code: ["recallNudge", "recallMsg"],
                     proto: ["recallMsg", "removeMsg", "recallNudge"],
                 },
                 "recallMsg",
-                orig => async function (this: unknown, msgRecord: MsgRecordLike): Promise<unknown> {
-                    if (shouldConfirmRecall(msgRecord)) {
-                        const selfUid = readSelfUid();
-                        const senderUid = normalizeId(msgRecord?.senderUid);
-                        const isOtherMember = Boolean(selfUid && senderUid && senderUid !== selfUid);
-                        const senderName = String(
-                            msgRecord?.sendMemberName || msgRecord?.sendNickName || "",
-                        ).trim();
+                orig =>
+                    async function (
+                        this: unknown,
+                        msgRecord: MsgRecordLike,
+                    ): Promise<unknown> {
+                        if (shouldConfirmRecall(msgRecord)) {
+                            const selfUid = readSelfUid();
+                            const senderUid = normalizeId(msgRecord?.senderUid);
+                            const isOtherMember = Boolean(
+                                selfUid && senderUid && senderUid !== selfUid,
+                            );
+                            const senderName = String(
+                                msgRecord?.sendMemberName || msgRecord?.sendNickName || "",
+                            ).trim();
 
-                        const confirmed = await showConfirmDialog({
-                            title: isOtherMember ? "撤回成员消息" : "撤回群消息",
-                            message: isOtherMember
-                                ? `确定撤回群成员${senderName
-                                    ? `「${senderName}」`
-                                    : ""}的这条消息吗？`
-                                : "确定撤回这条群消息吗？",
-                            preview: summarizeMessagePreview(msgRecord),
-                            confirmText: "确定撤回",
-                            danger: true,
-                        });
-                        if (!confirmed) {
-                            return undefined;
+                            const confirmed = await showConfirmDialog({
+                                title: isOtherMember ? "撤回成员消息" : "撤回群消息",
+                                message: isOtherMember
+                                    ? `确定撤回群成员${
+                                        senderName
+                                            ? `「${senderName}」`
+                                            : ""
+                                    }的这条消息吗？`
+                                    : "确定撤回这条群消息吗？",
+                                preview: summarizeMessagePreview(msgRecord),
+                                confirmText: "确定撤回",
+                                danger: true,
+                            });
+                            if (!confirmed) {
+                                return undefined;
+                            }
                         }
-                    }
-                    return orig.call(this, msgRecord);
-                },
+                        return orig.call(this, msgRecord);
+                    },
             ),
         );
 
-        const ensureEssenceItemWrapped = (item: unknown): void => {
+        const wrapSetEssenceMenuItem = (item: unknown): Cleanup | null => {
             if (!item || typeof item !== "object")
-                return;
+                return null;
             const candidate = item as ContextMenuItemLike;
-            if (typeof candidate.handler !== "function" || candidate.__cuEssenceWrapped)
-                return;
+            if (
+                candidate.text !== "设为精华"
+                || typeof candidate.handler !== "function"
+            ) {
+                return null;
+            }
 
-            const isSetEssenceItem = candidate.text === "设为精华"
-                || (candidate.icon === "essence_message" && candidate.text !== "移除精华");
-            if (!isSetEssenceItem)
-                return;
-
-            const proto = Object.getPrototypeOf(candidate) as ContextMenuItemLike | null;
-            const host = proto && proto !== Object.prototype && typeof proto.handler === "function"
-                ? proto
-                : candidate;
+            const proto = Object.getPrototypeOf(
+                candidate,
+            ) as ContextMenuItemLike | null;
+            const host
+                = proto
+                    && proto !== Object.prototype
+                    && typeof proto.handler === "function"
+                    ? proto
+                    : candidate;
             const origHandler = host.handler;
-            if (typeof origHandler !== "function")
-                return;
+            if (
+                typeof origHandler !== "function"
+                || (origHandler as { __cuEssencePatched?: boolean }).__cuEssencePatched
+            ) {
+                return null;
+            }
 
             const wrapped = async function (
                 this: ContextMenuItemLike,
                 msgRecord: MsgRecordLike,
+                element?: MsgElementLike,
+                opts?: ContextMenuOptionsArgLike,
                 ...rest: unknown[]
             ): Promise<unknown> {
                 if (shouldConfirmEssence(msgRecord)) {
@@ -712,59 +892,150 @@ export class ChatInteractionFeature implements RendererFeature {
                         return undefined;
                     }
                 }
-                return origHandler.call(this, msgRecord, ...rest);
+                return origHandler.call(this, msgRecord, element, opts, ...rest);
             };
-
-            candidate.__cuEssenceWrapped = true;
+            (wrapped as { __cuEssencePatched?: boolean }).__cuEssencePatched = true;
             host.handler = wrapped;
-            this.essenceItemCleanups.push(() => {
-                candidate.__cuEssenceWrapped = false;
+
+            return () => {
                 if (host.handler === wrapped) {
                     host.handler = origHandler;
                 }
-            });
+            };
+        };
+
+        const isPlusOneEnabled = (): boolean =>
+            !this.disposed && this.config.enablePlusOne;
+        const executePlusOne = async (
+            msgRecord: MsgRecordLike,
+            element: MsgElementLike | undefined,
+            opts: ContextMenuOptionsArgLike | undefined,
+            forwardHost: ContextMenuItemLike,
+        ): Promise<void> => {
+            await this.repeatMessagePlusOne(msgRecord, element, opts, forwardHost);
         };
 
         this.cleanups.push(
             webpack.onLoad(
                 {
-                    label: "group-essence-ctx-menu",
-                    code: ["addGroupEssence", "rmGroupEssence"],
+                    where: exportsObj =>
+                        "CtxMenuConfig" in exportsObj
+                        && "UserCtxMenuConfig" in exportsObj
+                        && Array.isArray(exportsObj.CtxMenuConfig),
                 },
                 mod => {
-                    for (const exported of Object.values(mod.exports)) {
-                        if (Array.isArray(exported)) {
-                            for (const item of exported) {
-                                ensureEssenceItemWrapped(item);
+                    const list = mod.exports.CtxMenuConfig;
+                    if (!Array.isArray(list))
+                        return;
+
+                    const cleanups: Cleanup[] = [];
+                    for (const item of list) {
+                        const off = wrapSetEssenceMenuItem(item);
+                        if (off) {
+                            cleanups.push(off);
+                        }
+                    }
+
+                    const forwardHost = list.find((entry): entry is ContextMenuItemLike =>
+                        Boolean(
+                            entry
+                            && typeof entry === "object"
+                            && (entry as ContextMenuItemLike).text === "转发",
+                        ),
+                    );
+
+                    if (
+                        forwardHost
+                        && !list.some(entry =>
+                            Boolean(
+                                entry
+                                && typeof entry === "object"
+                                && (entry as ContextMenuItemLike).text === "+1",
+                            ),
+                        )
+                    ) {
+                        const plusOneItem: ContextMenuItemLike = {
+                            type: 1,
+                            text: "+1",
+                            icon: "add",
+                            when(ctx: ContextMenuContextLike): boolean {
+                                if (!isPlusOneEnabled() || ctx?.sense !== "aio")
+                                    return false;
+                                const msg = unwrapVueRaw(ctx.msgRecord);
+                                if (!msg || Boolean(msg.__cloverRecalled))
+                                    return false;
+                                const elements = msg.elements;
+                                if (!Array.isArray(elements) || elements.length === 0)
+                                    return false;
+                                const msgType = Number(msg.msgType ?? 0);
+                                if (NON_REPEATABLE_MSG_TYPES.has(msgType))
+                                    return false;
+                                if (
+                                    msg.sendStatus !== undefined
+                                    && Number(msg.sendStatus) !== 2
+                                ) {
+                                    return false;
+                                }
+
+                                const isInlineOnly
+                                    = msgType !== 8
+                                        && elements.every(el => {
+                                            const et = Number(unwrapVueRaw(el)?.elementType ?? 0);
+                                            return et === 1 || et === 6 || et === 7;
+                                        });
+                                if (isInlineOnly)
+                                    return true;
+
+                                if (typeof forwardHost.when !== "function")
+                                    return false;
+                                try {
+                                    return Boolean(forwardHost.when(ctx));
+                                }
+                                catch {
+                                    return false;
+                                }
+                            },
+                            async handler(
+                                msgRecord: MsgRecordLike,
+                                element?: MsgElementLike,
+                                opts?: ContextMenuOptionsArgLike,
+                            ): Promise<void> {
+                                await executePlusOne(msgRecord, element, opts, forwardHost);
+                            },
+                        };
+
+                        const copyIdx = list.findIndex(entry =>
+                            Boolean(
+                                entry
+                                && typeof entry === "object"
+                                && (entry as ContextMenuItemLike).text === "复制",
+                            ),
+                        );
+                        const insertIdx = copyIdx >= 0
+                            ? copyIdx + 1
+                            : 0;
+                        list.splice(insertIdx, 0, plusOneItem);
+                        cleanups.push(() => {
+                            const idx = list.indexOf(plusOneItem);
+                            if (idx >= 0) {
+                                list.splice(idx, 1);
                             }
-                        }
-                        else {
-                            ensureEssenceItemWrapped(exported);
-                        }
+                        });
                     }
-                },
-            ),
-            webpack.patchProto<unknown, [unknown, unknown, ...unknown[]], unknown>(
-                {
-                    label: "msg-context-menu-open",
-                    code: ["handleUnSupportText", "openMenu"],
-                    proto: ["openMenu", "closeMenu", "handleUnSupportText"],
-                },
-                "openMenu",
-                orig => function (this: unknown, ev: unknown, menuList: unknown, ...rest: unknown[]): unknown {
-                    if (Array.isArray(menuList)) {
-                        for (const item of menuList) {
-                            ensureEssenceItemWrapped(item);
+
+                    return () => {
+                        for (const off of cleanups.toReversed()) {
+                            off();
                         }
-                    }
-                    return orig.call(this, ev, menuList, ...rest);
+                    };
                 },
             ),
         );
     }
 
     private installPokeServiceHook(): void {
-        const isPokeSpringActive = (): boolean => !this.disposed && this.config.pokeAvatarSpring;
+        const isPokeSpringActive = (): boolean =>
+            !this.disposed && this.config.pokeAvatarSpring;
         const triggerPokeAnim = (params: PokeSendParamsLike): void => {
             this.animateAvatarsForPoke({
                 chatType: params?.chatType,
@@ -776,53 +1047,49 @@ export class ChatInteractionFeature implements RendererFeature {
         };
 
         this.cleanups.push(
-            webpack.patchProto<PokeServiceLike, [PokeSendParamsLike], Promise<unknown>>(
+            webpack.patchProto<
+                PokeServiceLike,
+                [PokeSendParamsLike],
+                Promise<unknown>
+            >(
                 {
-                    label: "poke-interact-service",
-                    code: ["createPokeRecallCapture", "sendPoke"],
                     proto: ["sendPoke", "recallPoke", "canPoke"],
                 },
                 "sendPoke",
-                orig => async function (this: PokeServiceLike, params: PokeSendParamsLike): Promise<unknown> {
-                    if (isPokeSpringActive()) {
-                        let allowed = true;
-                        try {
-                            if (typeof this.canPoke === "function") {
-                                allowed = this.canPoke(params)?.success !== false;
+                orig =>
+                    async function (
+                        this: PokeServiceLike,
+                        params: PokeSendParamsLike,
+                    ): Promise<unknown> {
+                        if (isPokeSpringActive()) {
+                            let allowed = true;
+                            try {
+                                if (typeof this.canPoke === "function") {
+                                    allowed = this.canPoke(params)?.success !== false;
+                                }
+                            }
+                            catch {
+                                allowed = true;
+                            }
+                            if (allowed) {
+                                triggerPokeAnim(params);
                             }
                         }
-                        catch {
-                            allowed = true;
-                        }
-                        if (allowed) {
-                            triggerPokeAnim(params);
-                        }
-                    }
-                    return orig.call(this, params);
-                },
+                        return orig.call(this, params);
+                    },
             ),
         );
     }
 
-    private async bootstrapAccountAndPokeStream(): Promise<void> {
+    private async subscribePokeStream(): Promise<void> {
         try {
-            const status = await cloverUtilsApi.getStatus();
-            if (status?.selfUin) {
-                this.fallbackSelfUin = normalizeId(status.selfUin);
-            }
-        }
-        catch {
-            // ignore early status fetch failure
-        }
-        if (this.disposed)
-            return;
-
-        try {
-            const unsub = await cloverUtilsApi.subscribePokeEvents((ev: PokeStreamEvent) => {
-                if (this.disposed || !this.config.pokeAvatarSpring)
-                    return;
-                this.handleRemotePokeEvent(ev);
-            });
+            const unsub = await cloverUtilsApi.subscribePokeEvents(
+                (ev: PokeStreamEvent) => {
+                    if (this.disposed || !this.config.pokeAvatarSpring)
+                        return;
+                    this.handleRemotePokeEvent(ev);
+                },
+            );
             if (this.disposed) {
                 unsub();
                 return;
@@ -830,7 +1097,9 @@ export class ChatInteractionFeature implements RendererFeature {
             this.stopPokeStream = unsub;
         }
         catch (err) {
-            rendererLog.debug(`[ChatInteraction] Failed to subscribe poke stream: ${String(err)}`);
+            rendererLog.debug(
+                `[ChatInteraction] Failed to subscribe poke stream: ${String(err)}`,
+            );
         }
     }
 
@@ -841,7 +1110,12 @@ export class ChatInteractionFeature implements RendererFeature {
         const curPeerUin = normalizeId(curAio?.header?.uin);
 
         if (ev.isGroup) {
-            if (curChatType === 2 && curPeerUid && ev.groupId && curPeerUid !== ev.groupId) {
+            if (
+                curChatType === 2
+                && curPeerUid
+                && ev.groupId
+                && curPeerUid !== ev.groupId
+            ) {
                 return;
             }
         }
@@ -889,13 +1163,15 @@ export class ChatInteractionFeature implements RendererFeature {
             && this.lastContextAvatarEl?.isConnected
             && now - this.lastContextAvatarAt <= CLICK_MEMORY_TTL_MS
         ) {
-            const container = this.lastContextAvatarEl.closest<HTMLElement>(".message-container");
+            const container
+                = this.lastContextAvatarEl.closest<HTMLElement>(".message-container");
             const msg = extractMsgRecordLight(container);
             const clickedUid = normalizeId(msg?.senderUid);
             const clickedUin = normalizeId(msg?.senderUin);
-            const matchesTarget = (!opts.targetUid && !opts.targetUin)
-                || (opts.targetUid && (!clickedUid || clickedUid === opts.targetUid))
-                || (opts.targetUin && (!clickedUin || clickedUin === opts.targetUin));
+            const matchesTarget
+                = (!opts.targetUid && !opts.targetUin)
+                    || (opts.targetUid && (!clickedUid || clickedUid === opts.targetUid))
+                    || (opts.targetUin && (!clickedUin || clickedUin === opts.targetUin));
             if (matchesTarget) {
                 matchedAvatars.add(this.lastContextAvatarEl);
             }
@@ -908,7 +1184,8 @@ export class ChatInteractionFeature implements RendererFeature {
             || (opts.targetUin && selfUin && opts.targetUin === selfUin),
         );
 
-        const containers = document.querySelectorAll<HTMLElement>(".message-container");
+        const containers
+            = document.querySelectorAll<HTMLElement>(".message-container");
         for (const container of containers) {
             if (!isElementInChatViewport(container))
                 continue;
@@ -917,14 +1194,19 @@ export class ChatInteractionFeature implements RendererFeature {
                 continue;
 
             const msg = extractMsgRecordLight(container);
-            if (opts.peerUid && msg?.peerUid && normalizeId(msg.peerUid) !== opts.peerUid) {
+            if (
+                opts.peerUid
+                && msg?.peerUid
+                && normalizeId(msg.peerUid) !== opts.peerUid
+            ) {
                 continue;
             }
 
             const senderUid = normalizeId(msg?.senderUid);
             const senderUin = normalizeId(msg?.senderUin);
-            const isSelfDom = container.classList.contains("message-container--self")
-                || container.classList.contains("message-container--align-right");
+            const isSelfDom
+                = container.classList.contains("message-container--self")
+                    || container.classList.contains("message-container--align-right");
 
             let matched = false;
             if (opts.targetUid && senderUid && senderUid === opts.targetUid) {
@@ -962,25 +1244,97 @@ export class ChatInteractionFeature implements RendererFeature {
         }
     }
 
-    private isCurrentUserGroupAdmin(msgRecord: MsgRecordLike): boolean {
-        if (this.groupStore?.isManager === true) {
-            return true;
+    private async repeatMessagePlusOne(
+        msgRecord: MsgRecordLike,
+        element: MsgElementLike | undefined,
+        opts: ContextMenuOptionsArgLike | undefined,
+        forwardHost: ContextMenuItemLike,
+    ): Promise<void> {
+        if (this.disposed || !this.config.enablePlusOne)
+            return;
+
+        if (opts?.sendable === false) {
+            ui.toast("当前网络已断开", "error");
+            return;
         }
 
-        const selfUid = this.getSelfUid();
-        if (selfUid && typeof this.groupStore?.getMemberRoleByUid === "function") {
-            const role = Number(this.groupStore.getMemberRoleByUid(selfUid) ?? 0);
-            if (role >= 3) {
-                return true;
+        const rawMsg = unwrapVueRaw(msgRecord);
+        const rawEl = element
+            ? unwrapVueRaw(element)
+            : undefined;
+        const rawElements = Array.isArray(rawMsg?.elements)
+            ? unwrapVueRaw(rawMsg.elements)
+            : [];
+        const peerUid = normalizeId(rawMsg?.peerUid);
+        const chatType = Number(rawMsg?.chatType ?? 0);
+        if (!peerUid || !chatType || rawElements.length === 0)
+            return;
+
+        const msgType = Number(rawMsg.msgType ?? 0);
+        const isInlineOnly
+            = msgType !== 8
+                && rawElements.every(el => {
+                    const et = Number(unwrapVueRaw(el)?.elementType ?? 0);
+                    return et === 1 || et === 6 || et === 7;
+                });
+
+        try {
+            if (isInlineOnly) {
+                const msgService = forwardHost.msgService;
+                if (typeof msgService?.sendMsgByMsgElements !== "function")
+                    return;
+                await msgService.sendMsgByMsgElements({
+                    peerUid,
+                    peerName: rawMsg.peerName,
+                    peerUin: rawMsg.peerUin,
+                    chatType,
+                    msgElements: buildInlinePlusOneElements(rawElements),
+                });
+                return;
+            }
+
+            const marketFaceEl
+                = rawElements.find(
+                    el => Number(unwrapVueRaw(el)?.elementType) === 11,
+                ) ?? rawEl;
+            if (
+                Number(marketFaceEl?.elementType) === 11
+                && typeof forwardHost.checkMarketFaceAuth === "function"
+            ) {
+                const authorized = await forwardHost.checkMarketFaceAuth(marketFaceEl);
+                if (!authorized) {
+                    return;
+                }
+            }
+
+            const forwardMsgService = forwardHost.forwardMsgService;
+            if (typeof forwardMsgService?.forwardMsg !== "function")
+                return;
+
+            const res = await forwardMsgService.forwardMsg({
+                msgRecords: [rawMsg],
+                selectedList: [
+                    {
+                        uid: peerUid,
+                        type: chatType,
+                        groupCode: chatType === 2
+                            ? peerUid
+                            : undefined,
+                    },
+                ],
+            });
+            if (res?.result !== undefined && Number(res.result) !== 0) {
+                ui.toast(res.errMsg || "发送失败", "error");
             }
         }
-
-        const senderUid = normalizeId(msgRecord?.senderUid);
-        if (selfUid && senderUid && senderUid !== selfUid) {
-            return true;
+        catch (err) {
+            rendererLog.error(`[ChatInteraction] +1 send failed: ${String(err)}`);
+            ui.toast("发送失败", "error");
         }
+    }
 
-        return false;
+    private isCurrentUserGroupAdmin(): boolean {
+        return this.groupStore?.isManager === true;
     }
 
     private getSelfUid(): string {
@@ -988,6 +1342,6 @@ export class ChatInteractionFeature implements RendererFeature {
     }
 
     private getSelfUin(): string {
-        return normalizeId(this.authStore?.uin ?? this.authStore?.authData?.uin) || this.fallbackSelfUin;
+        return normalizeId(this.authStore?.uin ?? this.authStore?.authData?.uin);
     }
 }

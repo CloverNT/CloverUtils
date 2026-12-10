@@ -161,4 +161,4 @@ callRecordStringGetter(void* msg, const std::size_t vtByteOffset, const StringRe
     return callRecordStringGetter(msg, Sig::kVtGetPeerUid, hooks);
 }
 
-} // namespace CloverUtils::Core::NtAbi
+}

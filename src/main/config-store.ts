@@ -4,12 +4,14 @@ import type { CloverUtilsConfig, DeepPartial } from "../shared";
 import {
     BRIDGE_RPC,
     BRIDGE_STREAM,
-
     DEFAULT_CONFIG,
     normalizeConfig,
 } from "../shared";
 
-export type ConfigChangeListener = (next: CloverUtilsConfig, prev: CloverUtilsConfig) => void;
+export type ConfigChangeListener = (
+    next: CloverUtilsConfig,
+    prev: CloverUtilsConfig,
+) => void;
 
 export class ConfigStore {
     private readonly rawCfg: ReturnType<CloverContext["config"]>;
@@ -19,10 +21,10 @@ export class ConfigStore {
 
     constructor(ctx: CloverContext) {
         this.ctx = ctx;
-        this.rawCfg = ctx.config(DEFAULT_CONFIG as unknown as Record<string, unknown>);
+        this.rawCfg = ctx.config(
+            DEFAULT_CONFIG as unknown as Record<string, unknown>,
+        );
         this.current = normalizeConfig(this.rawCfg.all());
-
-        // Persist normalized defaults back so config.json stays complete and readable
         this.rawCfg.patch(this.current as unknown as Record<string, unknown>);
         this.rawCfg.save();
 
@@ -45,7 +47,8 @@ export class ConfigStore {
 
         this.ctx.bridge.handle(
             BRIDGE_RPC.PATCH_CONFIG,
-            (partial: DeepPartial<CloverUtilsConfig>): CloverUtilsConfig => this.patch(partial),
+            (partial: DeepPartial<CloverUtilsConfig>): CloverUtilsConfig =>
+                this.patch(partial),
             { exposure: "renderer" },
         );
 
@@ -89,10 +92,15 @@ export class ConfigStore {
 
     private notify(next: CloverUtilsConfig, prev: CloverUtilsConfig): void {
         try {
-            this.ctx.bridge.pushStream(BRIDGE_STREAM.CONFIG_CHANGED, structuredClone(next));
+            this.ctx.bridge.pushStream(
+                BRIDGE_STREAM.CONFIG_CHANGED,
+                structuredClone(next),
+            );
         }
         catch (err) {
-            this.ctx.logger.warn(`Failed to push config-changed stream: ${String(err)}`);
+            this.ctx.logger.warn(
+                `Failed to push config-changed stream: ${String(err)}`,
+            );
         }
 
         for (const listener of this.listeners) {

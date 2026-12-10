@@ -1,5 +1,9 @@
 export type MarkdownMode = "smart" | "strict";
-export type CjkSpacingStrategy = "thin-space" | "hair-space" | "normal-space" | "css-only";
+export type CjkSpacingStrategy
+    = | "thin-space"
+        | "hair-space"
+        | "normal-space"
+        | "css-only";
 export type CjkSpacingScope = "chat-only" | "all-ui";
 
 export interface HiddenEmojisConfig {
@@ -60,6 +64,7 @@ export interface AntiRecallConfig {
 }
 
 export interface ChatInteractionConfig {
+    enablePlusOne: boolean;
     suppressReplyAt: boolean;
     confirmWindowShake: boolean;
     confirmGroupAdminRecall: boolean;
@@ -90,6 +95,7 @@ export const DEFAULT_CONFIG: CloverUtilsConfig = {
         maxPersistCount: 500,
     },
     chatInteraction: {
+        enablePlusOne: true,
         suppressReplyAt: true,
         confirmWindowShake: true,
         confirmGroupAdminRecall: true,
@@ -142,7 +148,12 @@ export const DEFAULT_CONFIG: CloverUtilsConfig = {
     },
 };
 
-function clampNumber(value: unknown, min: number, max: number, fallback: number): number {
+function clampNumber(
+    value: unknown,
+    min: number,
+    max: number,
+    fallback: number,
+): number {
     if (typeof value !== "number" || !Number.isFinite(value)) {
         return fallback;
     }
@@ -161,80 +172,172 @@ function asString(value: unknown, fallback: string): string {
         : fallback;
 }
 
-function asOneOf<T extends string>(value: unknown, allowed: readonly T[], fallback: T): T {
-    return typeof value === "string" && (allowed as readonly string[]).includes(value)
+function asOneOf<T extends string>(
+    value: unknown,
+    allowed: readonly T[],
+    fallback: T,
+): T {
+    return typeof value === "string"
+        && (allowed as readonly string[]).includes(value)
         ? (value as T)
         : fallback;
 }
 
 export function normalizeConfig(
-    raw: DeepPartial<CloverUtilsConfig> | Record<string, unknown> | undefined | null,
+    raw:
+        | DeepPartial<CloverUtilsConfig>
+        | Record<string, unknown>
+        | undefined
+        | null,
     base: CloverUtilsConfig = DEFAULT_CONFIG,
 ): CloverUtilsConfig {
     const src = (raw && typeof raw === "object"
         ? raw
-        : {}) as Record<string, unknown>;
-    const ar = (src.antiRecall && typeof src.antiRecall === "object"
-        ? src.antiRecall
-        : {}) as Record<string, unknown>;
-    const ci = (src.chatInteraction && typeof src.chatInteraction === "object"
-        ? src.chatInteraction
-        : {}) as Record<string, unknown>;
-    const he = (src.hiddenEmojis && typeof src.hiddenEmojis === "object"
-        ? src.hiddenEmojis
-        : {}) as Record<string, unknown>;
-    const re = (src.reactionEmojis && typeof src.reactionEmojis === "object"
-        ? src.reactionEmojis
-        : {}) as Record<string, unknown>;
-    const md = (src.markdown && typeof src.markdown === "object"
-        ? src.markdown
-        : {}) as Record<string, unknown>;
-    const ap = (src.autoPoke && typeof src.autoPoke === "object"
-        ? src.autoPoke
-        : {}) as Record<string, unknown>;
-    const cjk = (src.cjkSpacing && typeof src.cjkSpacing === "object"
-        ? src.cjkSpacing
-        : {}) as Record<string, unknown>;
+        : {}) as Record<
+        string,
+        unknown
+    >;
+    const ar = (
+        src.antiRecall && typeof src.antiRecall === "object"
+            ? src.antiRecall
+            : {}
+    ) as Record<string, unknown>;
+    const ci = (
+        src.chatInteraction && typeof src.chatInteraction === "object"
+            ? src.chatInteraction
+            : {}
+    ) as Record<string, unknown>;
+    const he = (
+        src.hiddenEmojis && typeof src.hiddenEmojis === "object"
+            ? src.hiddenEmojis
+            : {}
+    ) as Record<string, unknown>;
+    const re = (
+        src.reactionEmojis && typeof src.reactionEmojis === "object"
+            ? src.reactionEmojis
+            : {}
+    ) as Record<string, unknown>;
+    const md = (
+        src.markdown && typeof src.markdown === "object"
+            ? src.markdown
+            : {}
+    ) as Record<string, unknown>;
+    const ap = (
+        src.autoPoke && typeof src.autoPoke === "object"
+            ? src.autoPoke
+            : {}
+    ) as Record<string, unknown>;
+    const cjk = (
+        src.cjkSpacing && typeof src.cjkSpacing === "object"
+            ? src.cjkSpacing
+            : {}
+    ) as Record<string, unknown>;
 
     return {
         antiRecall: {
             enabled: asBool(ar.enabled, base.antiRecall.enabled),
             interceptGroup: asBool(ar.interceptGroup, base.antiRecall.interceptGroup),
-            interceptPrivate: asBool(ar.interceptPrivate, base.antiRecall.interceptPrivate),
-            retainSelfRecall: asBool(ar.retainSelfRecall, base.antiRecall.retainSelfRecall),
-            maxPersistCount: clampNumber(ar.maxPersistCount, 50, 5000, base.antiRecall.maxPersistCount),
+            interceptPrivate: asBool(
+                ar.interceptPrivate,
+                base.antiRecall.interceptPrivate,
+            ),
+            retainSelfRecall: asBool(
+                ar.retainSelfRecall,
+                base.antiRecall.retainSelfRecall,
+            ),
+            maxPersistCount: clampNumber(
+                ar.maxPersistCount,
+                50,
+                5000,
+                base.antiRecall.maxPersistCount,
+            ),
         },
         chatInteraction: {
-            suppressReplyAt: asBool(ci.suppressReplyAt, base.chatInteraction.suppressReplyAt),
-            confirmWindowShake: asBool(ci.confirmWindowShake, base.chatInteraction.confirmWindowShake),
-            confirmGroupAdminRecall: asBool(ci.confirmGroupAdminRecall, base.chatInteraction.confirmGroupAdminRecall),
-            confirmGroupEssence: asBool(ci.confirmGroupEssence, base.chatInteraction.confirmGroupEssence),
-            pokeAvatarSpring: asBool(ci.pokeAvatarSpring, base.chatInteraction.pokeAvatarSpring),
+            enablePlusOne: asBool(
+                ci.enablePlusOne,
+                base.chatInteraction.enablePlusOne,
+            ),
+            suppressReplyAt: asBool(
+                ci.suppressReplyAt,
+                base.chatInteraction.suppressReplyAt,
+            ),
+            confirmWindowShake: asBool(
+                ci.confirmWindowShake,
+                base.chatInteraction.confirmWindowShake,
+            ),
+            confirmGroupAdminRecall: asBool(
+                ci.confirmGroupAdminRecall,
+                base.chatInteraction.confirmGroupAdminRecall,
+            ),
+            confirmGroupEssence: asBool(
+                ci.confirmGroupEssence,
+                base.chatInteraction.confirmGroupEssence,
+            ),
+            pokeAvatarSpring: asBool(
+                ci.pokeAvatarSpring,
+                base.chatInteraction.pokeAvatarSpring,
+            ),
         },
         hiddenEmojis: {
             enabled: asBool(he.enabled, base.hiddenEmojis.enabled),
             unhideIsHide: asBool(he.unhideIsHide, base.hiddenEmojis.unhideIsHide),
-            includeSuperPanelYellowFace: asBool(he.includeSuperPanelYellowFace, base.hiddenEmojis.includeSuperPanelYellowFace),
-            includeSuperPanelIp: asBool(he.includeSuperPanelIp, base.hiddenEmojis.includeSuperPanelIp),
-            includeClassicHidden: asBool(he.includeClassicHidden, base.hiddenEmojis.includeClassicHidden),
-            includeClassicCmShow: asBool(he.includeClassicCmShow, base.hiddenEmojis.includeClassicCmShow),
-            includeOtherCached: asBool(he.includeOtherCached, base.hiddenEmojis.includeOtherCached),
-            unlockLimitedGroups: asBool(he.unlockLimitedGroups, base.hiddenEmojis.unlockLimitedGroups),
+            includeSuperPanelYellowFace: asBool(
+                he.includeSuperPanelYellowFace,
+                base.hiddenEmojis.includeSuperPanelYellowFace,
+            ),
+            includeSuperPanelIp: asBool(
+                he.includeSuperPanelIp,
+                base.hiddenEmojis.includeSuperPanelIp,
+            ),
+            includeClassicHidden: asBool(
+                he.includeClassicHidden,
+                base.hiddenEmojis.includeClassicHidden,
+            ),
+            includeClassicCmShow: asBool(
+                he.includeClassicCmShow,
+                base.hiddenEmojis.includeClassicCmShow,
+            ),
+            includeOtherCached: asBool(
+                he.includeOtherCached,
+                base.hiddenEmojis.includeOtherCached,
+            ),
+            unlockLimitedGroups: asBool(
+                he.unlockLimitedGroups,
+                base.hiddenEmojis.unlockLimitedGroups,
+            ),
         },
         reactionEmojis: {
             enabled: asBool(re.enabled, base.reactionEmojis.enabled),
-            unlockDisplay: asBool(re.unlockDisplay, base.reactionEmojis.unlockDisplay),
+            unlockDisplay: asBool(
+                re.unlockDisplay,
+                base.reactionEmojis.unlockDisplay,
+            ),
             unlockPicker: asBool(re.unlockPicker, base.reactionEmojis.unlockPicker),
         },
         markdown: {
             enabled: asBool(md.enabled, base.markdown.enabled),
             mode: asOneOf(md.mode, ["smart", "strict"] as const, base.markdown.mode),
-            renderMixedMessages: asBool(md.renderMixedMessages, base.markdown.renderMixedMessages),
-            showToggleButton: asBool(md.showToggleButton, base.markdown.showToggleButton),
-            showCodeCopyButton: asBool(md.showCodeCopyButton, base.markdown.showCodeCopyButton),
-            enableSyntaxHighlight: asBool(md.enableSyntaxHighlight, base.markdown.enableSyntaxHighlight),
+            renderMixedMessages: asBool(
+                md.renderMixedMessages,
+                base.markdown.renderMixedMessages,
+            ),
+            showToggleButton: asBool(
+                md.showToggleButton,
+                base.markdown.showToggleButton,
+            ),
+            showCodeCopyButton: asBool(
+                md.showCodeCopyButton,
+                base.markdown.showCodeCopyButton,
+            ),
+            enableSyntaxHighlight: asBool(
+                md.enableSyntaxHighlight,
+                base.markdown.enableSyntaxHighlight,
+            ),
             enableTables: asBool(md.enableTables, base.markdown.enableTables),
-            openLinksExternally: asBool(md.openLinksExternally, base.markdown.openLinksExternally),
+            openLinksExternally: asBool(
+                md.openLinksExternally,
+                base.markdown.openLinksExternally,
+            ),
         },
         autoPoke: {
             enabled: asBool(ap.enabled, base.autoPoke.enabled),
@@ -242,8 +345,18 @@ export function normalizeConfig(
             friendEnabled: asBool(ap.friendEnabled, base.autoPoke.friendEnabled),
             delayMs: clampNumber(ap.delayMs, 0, 10_000, base.autoPoke.delayMs),
             jitterMs: clampNumber(ap.jitterMs, 0, 5_000, base.autoPoke.jitterMs),
-            cooldownSec: clampNumber(ap.cooldownSec, 0, 3600, base.autoPoke.cooldownSec),
-            probability: clampNumber(ap.probability, 1, 100, base.autoPoke.probability),
+            cooldownSec: clampNumber(
+                ap.cooldownSec,
+                0,
+                3600,
+                base.autoPoke.cooldownSec,
+            ),
+            probability: clampNumber(
+                ap.probability,
+                1,
+                100,
+                base.autoPoke.probability,
+            ),
             ignoreUins: asString(ap.ignoreUins, base.autoPoke.ignoreUins),
             ignoreGroups: asString(ap.ignoreGroups, base.autoPoke.ignoreGroups),
         },
@@ -259,10 +372,17 @@ export function normalizeConfig(
                 ] as const,
                 base.cjkSpacing.strategy,
             ),
-            scope: asOneOf(cjk.scope, ["chat-only", "all-ui"] as const, base.cjkSpacing.scope),
+            scope: asOneOf(
+                cjk.scope,
+                ["chat-only", "all-ui"] as const,
+                base.cjkSpacing.scope,
+            ),
             cleanOnCopy: asBool(cjk.cleanOnCopy, base.cjkSpacing.cleanOnCopy),
             spaceNumbers: asBool(cjk.spaceNumbers, base.cjkSpacing.spaceNumbers),
-            optimizeLineHeight: asBool(cjk.optimizeLineHeight, base.cjkSpacing.optimizeLineHeight),
+            optimizeLineHeight: asBool(
+                cjk.optimizeLineHeight,
+                base.cjkSpacing.optimizeLineHeight,
+            ),
         },
     };
 }

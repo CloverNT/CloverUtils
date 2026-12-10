@@ -35,4 +35,4 @@ inline constexpr std::size_t kNotifyMsgTimeOff     = 0x30;
 inline constexpr std::size_t kNotifyOperatorUidOff = 0x48;
 inline constexpr std::size_t kNotifyIsTracelessOff = 0xC1;
 
-} // namespace CloverUtils::Core::Sig
+}

@@ -1,13 +1,16 @@
-import type { Cleanup, CloverMenuItem, CloverStyleHandle } from "clover:renderer";
-import type { AntiRecallConfig, CloverUtilsConfig, RecallNotice } from "../../shared";
+import type {
+    Cleanup,
+    CloverMenuItem,
+    CloverStyleHandle,
+} from "clover:renderer";
+import type {
+    AntiRecallConfig,
+    CloverUtilsConfig,
+    RecallNotice,
+} from "../../shared";
 
 import type { RendererFeature } from "./types";
-import {
-    chat,
-
-    dom,
-    ui,
-} from "clover:renderer";
+import { chat, dom, ui } from "clover:renderer";
 import { cloverUtilsApi, rendererLog } from "../bridge-client";
 
 const STYLE_ID = "cloverutils-anti-recall-styles";
@@ -17,8 +20,7 @@ const RECALLED_BAR_CLASS = "cu-recalled-bar";
 const RECALLED_BAR_SELF_CLASS = "cu-recalled-bar--self";
 const RECALLED_BADGE_CLASS = "cu-recalled-badge";
 
-const RECALL_ICON_SVG
-    = `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3.5L2.5 6.5L5.5 9.5"/><path d="M3 6.5H9.75C11.8211 6.5 13.5 8.17893 13.5 10.25C13.5 12.3211 11.8211 14 9.75 14H6.5"/></svg>`;
+const RECALL_ICON_SVG = `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3.5L2.5 6.5L5.5 9.5"/><path d="M3 6.5H9.75C11.8211 6.5 13.5 8.17893 13.5 10.25C13.5 12.3211 11.8211 14 9.75 14H6.5"/></svg>`;
 
 const RECALLED_SEL = `:is(.message-container[${RECALLED_ATTR}="1"], .${RECALLED_MSG_CLASS})`;
 
@@ -107,7 +109,6 @@ body[q-theme="dark"] .${RECALLED_BADGE_CLASS} {
 
 interface TrackedMessageMount {
     el: HTMLElement;
-    contentEl: HTMLElement | null;
     isSelf: boolean;
     msgId: string;
     rafId: number;
@@ -137,9 +138,10 @@ function formatBadgeLabel(notice: RecallNotice): string {
     const timeSuffix = shortTime
         ? ` ${shortTime}`
         : "";
-    const shortWording = notice.wording && notice.wording.length <= 18
-        ? ` ${notice.wording}`
-        : "";
+    const shortWording
+        = notice.wording && notice.wording.length <= 18
+            ? ` ${notice.wording}`
+            : "";
     const actionWord = notice.isTraceless ? "无痕撤回" : "撤回";
 
     if (notice.isSelfRecall) {
@@ -173,7 +175,9 @@ function formatBadgeTooltip(notice: RecallNotice): string {
     return `该消息于 ${fullTime} ${who}${actionWord}${extra}`;
 }
 
-function extractInlineRecallNotice(message: Record<string, unknown> | null): RecallNotice | null {
+function extractInlineRecallNotice(
+    message: Record<string, unknown> | null,
+): RecallNotice | null {
     if (!message || typeof message !== "object")
         return null;
     const inline = message.__cloverRecalled;
@@ -207,11 +211,12 @@ function resolveMsgIdFromDomOrRecord(
     allowLiveLookup = false,
 ): string {
     const fromRecord = message?.msgId;
-    if (typeof fromRecord === "string" && fromRecord.trim() && fromRecord !== "0") {
+    if (
+        typeof fromRecord === "string"
+        && fromRecord.trim()
+        && fromRecord !== "0"
+    ) {
         return fromRecord.trim();
-    }
-    if (typeof fromRecord === "number" && Number.isFinite(fromRecord) && fromRecord > 0) {
-        return String(fromRecord);
     }
 
     const rowEl = findVirtualRowElement(el);
@@ -253,32 +258,36 @@ export class AntiRecallRendererFeature implements RendererFeature {
             kinds: ["main", "chat", "guild", "record"],
         });
 
-        this.stopChatWatch = chat.onMessage(({ el, contentEl, message, isSelf }) => {
-            return this.registerMessageContainer(el, contentEl, message, isSelf);
+        this.stopChatWatch = chat.onMessage(({ el, message, isSelf }) => {
+            return this.registerMessageContainer(el, message, isSelf);
         });
 
-        this.stopMenu = chat.registerMenu("message", ({ el, message }): CloverMenuItem | null => {
-            if (!this.config.enabled)
-                return null;
-            const msgRecord = message ?? null;
-            const msgId = resolveMsgIdFromDomOrRecord(el, msgRecord, true);
-            const notice = (msgId
-                ? this.recalledMap.get(msgId)
-                : undefined)
-            ?? extractInlineRecallNotice(msgRecord);
-            if (!notice)
-                return null;
+        this.stopMenu = chat.registerMenu(
+            "message",
+            ({ el, message }): CloverMenuItem | null => {
+                if (!this.config.enabled)
+                    return null;
+                const msgRecord = message ?? null;
+                const msgId = resolveMsgIdFromDomOrRecord(el, msgRecord, true);
+                const notice
+                    = (msgId
+                        ? this.recalledMap.get(msgId)
+                        : undefined)
+                    ?? extractInlineRecallNotice(msgRecord);
+                if (!notice)
+                    return null;
 
-            return {
-                id: "cloverutils:copy-recall-info",
-                label: "复制撤回信息",
-                onClick: async () => {
-                    const summary = `[防撤回记录] msgId=${notice.msgId} ${formatBadgeTooltip(notice)}`;
-                    await navigator.clipboard?.writeText(summary);
-                    ui.toast("已复制撤回详情", "success", 1600);
-                },
-            };
-        });
+                return {
+                    id: "cloverutils:copy-recall-info",
+                    label: "复制撤回信息",
+                    onClick: async () => {
+                        const summary = `[防撤回记录] msgId=${notice.msgId} ${formatBadgeTooltip(notice)}`;
+                        await navigator.clipboard?.writeText(summary);
+                        ui.toast("已复制撤回详情", "success", 1600);
+                    },
+                };
+            },
+        );
 
         void this.bootstrapRemoteState();
     }
@@ -313,7 +322,6 @@ export class AntiRecallRendererFeature implements RendererFeature {
 
     private registerMessageContainer(
         el: HTMLElement,
-        contentEl: HTMLElement | null,
         message: Record<string, unknown> | null,
         isSelf: boolean,
     ): Cleanup {
@@ -332,7 +340,6 @@ export class AntiRecallRendererFeature implements RendererFeature {
 
         const mount: TrackedMessageMount = {
             el,
-            contentEl,
             isSelf,
             msgId: "",
             rafId: 0,
@@ -352,7 +359,10 @@ export class AntiRecallRendererFeature implements RendererFeature {
 
         bindAndSync();
 
-        if (!mount.msgId || !el.querySelector(".message-tips, .message-content__wrapper")) {
+        if (
+            !mount.msgId
+            || !el.querySelector(".message-tips, .message-content__wrapper")
+        ) {
             mount.rafId = window.requestAnimationFrame(() => {
                 mount.rafId = 0;
                 if (!this.disposed && this.allMounts.has(mount)) {
@@ -407,22 +417,29 @@ export class AntiRecallRendererFeature implements RendererFeature {
             this.stopStream = unsub;
         }
         catch (err) {
-            rendererLog.warn(`Failed to subscribe anti-recall stream: ${String(err)}`);
+            rendererLog.warn(
+                `Failed to subscribe anti-recall stream: ${String(err)}`,
+            );
         }
     }
 
     private async refreshRecalledList(): Promise<void> {
         if (!this.config.enabled)
             return;
-        const list = await cloverUtilsApi.getRecalledList();
-        if (this.disposed)
-            return;
-        for (const notice of list) {
-            if (notice?.msgId) {
-                this.recalledMap.set(notice.msgId, notice);
+        try {
+            const list = await cloverUtilsApi.getRecalledList();
+            if (this.disposed)
+                return;
+            for (const notice of list) {
+                if (notice?.msgId) {
+                    this.recalledMap.set(notice.msgId, notice);
+                }
             }
+            this.syncAllMounts();
         }
-        this.syncAllMounts();
+        catch (err) {
+            rendererLog.warn(`Failed to fetch recalled message list: ${String(err)}`);
+        }
     }
 
     private updateMountMsgId(mount: TrackedMessageMount, nextId: string): void {
@@ -476,7 +493,10 @@ export class AntiRecallRendererFeature implements RendererFeature {
         }
     }
 
-    private ensureGuardObserver(mount: TrackedMessageMount, enable: boolean): void {
+    private ensureGuardObserver(
+        mount: TrackedMessageMount,
+        enable: boolean,
+    ): void {
         if (!enable) {
             mount.guardObserver?.disconnect();
             mount.guardObserver = null;
@@ -490,7 +510,11 @@ export class AntiRecallRendererFeature implements RendererFeature {
                 return;
             const hasAttr = mount.el.getAttribute(RECALLED_ATTR) === "1";
             const hasBar = Boolean(mount.el.querySelector(`.${RECALLED_BAR_CLASS}`));
-            if (!hasAttr || !hasBar || !mount.el.classList.contains(RECALLED_MSG_CLASS)) {
+            if (
+                !hasAttr
+                || !hasBar
+                || !mount.el.classList.contains(RECALLED_MSG_CLASS)
+            ) {
                 this.syncMountDecoration(mount);
             }
         });
@@ -508,9 +532,10 @@ export class AntiRecallRendererFeature implements RendererFeature {
             return;
         mount.syncing = true;
         try {
-            const notice = this.config.enabled && mount.msgId
-                ? this.recalledMap.get(mount.msgId)
-                : undefined;
+            const notice
+                = this.config.enabled && mount.msgId
+                    ? this.recalledMap.get(mount.msgId)
+                    : undefined;
 
             if (!notice) {
                 this.ensureGuardObserver(mount, false);
@@ -521,16 +546,19 @@ export class AntiRecallRendererFeature implements RendererFeature {
             mount.el.setAttribute(RECALLED_ATTR, "1");
             mount.el.classList.add(RECALLED_MSG_CLASS);
 
-            const host = mount.el.querySelector<HTMLElement>(".message-tips")
-                ?? mount.el.querySelector<HTMLElement>(".message-content__wrapper")
-                ?? mount.contentEl?.parentElement
-                ?? mount.el;
+            const host
+                = mount.el.querySelector<HTMLElement>(".message-tips")
+                    ?? mount.el.querySelector<HTMLElement>(".message-content__wrapper")
+                    ?? mount.el;
 
-            const isSelfAligned = mount.isSelf
-                || mount.el.classList.contains("message-container--self")
-                || mount.el.classList.contains("message-container--align-right");
+            const isSelfAligned
+                = mount.isSelf
+                    || mount.el.classList.contains("message-container--self")
+                    || mount.el.classList.contains("message-container--align-right");
 
-            let bar = mount.el.querySelector<HTMLDivElement>(`.${RECALLED_BAR_CLASS}`);
+            let bar = mount.el.querySelector<HTMLDivElement>(
+                `.${RECALLED_BAR_CLASS}`,
+            );
             if (bar && bar.parentElement !== host) {
                 bar.remove();
                 bar = null;
@@ -547,7 +575,9 @@ export class AntiRecallRendererFeature implements RendererFeature {
 
             bar.classList.toggle(RECALLED_BAR_SELF_CLASS, isSelfAligned);
 
-            const badge = bar.querySelector<HTMLSpanElement>(`.${RECALLED_BADGE_CLASS}`);
+            const badge = bar.querySelector<HTMLSpanElement>(
+                `.${RECALLED_BADGE_CLASS}`,
+            );
             if (badge) {
                 const label = formatBadgeLabel(notice);
                 const tooltip = formatBadgeTooltip(notice);
