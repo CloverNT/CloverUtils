@@ -2,8 +2,7 @@ import type { Cleanup, FriendPokeEvent, GroupPokeEvent } from "@clovernt/sdk";
 import type { PokeStreamEvent } from "../../shared";
 
 import type { MainFeature, MainFeatureEnv } from "./types";
-import { BRIDGE_STREAM, parseIdSet } from "../../shared";
-import { normalizeUin } from "./types";
+import { BRIDGE_STREAM, normalizeNumericId, parseIdSet } from "../../shared";
 
 const MAX_EVENT_AGE_MS = 60_000;
 const DEDUPE_TTL_MS = 30_000;
@@ -155,9 +154,9 @@ export class AutoPokeFeature implements MainFeature {
 
     private async handleGroupPokeEvent(ev: GroupPokeEvent): Promise<void> {
         const self = await this.env.refreshSelf();
-        const groupId = normalizeUin(ev.groupId);
-        const senderUin = normalizeUin(ev.senderUin);
-        const targetUin = normalizeUin(ev.targetUin);
+        const groupId = normalizeNumericId(ev.groupId);
+        const senderUin = normalizeNumericId(ev.senderUin);
+        const targetUin = normalizeNumericId(ev.targetUin);
         const tsMs = toTimestampMs(ev.timestamp);
 
         if (!groupId || !senderUin || !targetUin)
@@ -200,8 +199,8 @@ export class AutoPokeFeature implements MainFeature {
 
     private async handleFriendPokeEvent(ev: FriendPokeEvent): Promise<void> {
         const self = await this.env.refreshSelf();
-        const senderUin = normalizeUin(ev.senderUin);
-        const targetUin = normalizeUin(ev.targetUin);
+        const senderUin = normalizeNumericId(ev.senderUin);
+        const targetUin = normalizeNumericId(ev.targetUin);
         const tsMs = toTimestampMs(ev.timestamp);
 
         if (!senderUin || !targetUin)

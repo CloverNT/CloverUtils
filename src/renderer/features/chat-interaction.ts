@@ -254,6 +254,17 @@ const NON_REPEATABLE_MSG_TYPES = new Set<number>([
     0, 1, 3, 5, 6, 10, 19, 20, 21, 27,
 ]);
 
+function isInlineRepeatableMessage(
+    msgType: number,
+    elements: MsgElementLike[],
+): boolean {
+    return msgType !== 8
+        && elements.every(el => {
+            const et = Number(unwrapVueRaw(el)?.elementType ?? 0);
+            return et === 1 || et === 6 || et === 7;
+        });
+}
+
 function unwrapVueRaw<T>(val: T): T {
     let cur: unknown = val;
     while (cur && typeof cur === "object" && "__v_raw" in cur) {
@@ -752,10 +763,6 @@ function playTumblerSpringAnimation(avatarSpan: HTMLElement): void {
     const frames = isRightAligned ? RIGHT_TUMBLER_FRAMES : LEFT_TUMBLER_FRAMES;
 
     target.classList.add("cu-poke-tumbler-active");
-    target.style.transformOrigin = "50% 100%";
-
-    if (typeof target.animate !== "function")
-        return;
 
     const anim = target.animate(frames, {
         duration: POKE_ANIMATION_DURATION_MS,
@@ -1327,7 +1334,6 @@ export class ChatInteractionFeature implements RendererFeature {
                             when(ctx: ContextMenuContextLike): boolean {
                                 if (!isPlusOneEnabled() || ctx?.sense !== "aio")
                                     return false;
-                                ensurePlusOneSvgIcon();
                                 const msg = unwrapVueRaw(ctx.msgRecord);
                                 if (!msg || Boolean(msg.__cloverRecalled))
                                     return false;
@@ -1344,13 +1350,7 @@ export class ChatInteractionFeature implements RendererFeature {
                                     return false;
                                 }
 
-                                const isInlineOnly
-                                    = msgType !== 8
-                                        && elements.every(el => {
-                                            const et = Number(unwrapVueRaw(el)?.elementType ?? 0);
-                                            return et === 1 || et === 6 || et === 7;
-                                        });
-                                if (isInlineOnly)
+                                if (isInlineRepeatableMessage(msgType, elements))
                                     return true;
 
                                 if (typeof forwardHost.when !== "function")
@@ -1764,12 +1764,7 @@ export class ChatInteractionFeature implements RendererFeature {
             return;
 
         const msgType = Number(rawMsg.msgType ?? 0);
-        const isInlineOnly
-            = msgType !== 8
-                && rawElements.every(el => {
-                    const et = Number(unwrapVueRaw(el)?.elementType ?? 0);
-                    return et === 1 || et === 6 || et === 7;
-                });
+        const isInlineOnly = isInlineRepeatableMessage(msgType, rawElements);
 
         try {
             if (isInlineOnly) {

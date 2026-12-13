@@ -111,9 +111,6 @@ function normalizeDirectWebUrl(
         return "";
     }
 
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        return "";
-    }
     if (isNativeHandledQqUrl(parsed)) {
         return "";
     }

@@ -210,6 +210,11 @@ function resolveMsgIdFromDomOrRecord(
     message: Record<string, unknown> | null,
     allowLiveLookup = false,
 ): string {
+    const rowEl = findVirtualRowElement(el);
+    if (rowEl?.id && /^\d+$/.test(rowEl.id)) {
+        return rowEl.id;
+    }
+
     const fromRecord = message?.msgId;
     if (
         typeof fromRecord === "string"
@@ -217,11 +222,6 @@ function resolveMsgIdFromDomOrRecord(
         && fromRecord !== "0"
     ) {
         return fromRecord.trim();
-    }
-
-    const rowEl = findVirtualRowElement(el);
-    if (rowEl?.id && /^\d+$/.test(rowEl.id)) {
-        return rowEl.id;
     }
 
     if (allowLiveLookup) {
@@ -351,8 +351,7 @@ export class AntiRecallRendererFeature implements RendererFeature {
         this.mountsByEl.set(el, mount);
 
         const bindAndSync = (): void => {
-            const fastId = resolveMsgIdFromDomOrRecord(el, null, false);
-            const nextId = fastId || resolveMsgIdFromDomOrRecord(el, message, true);
+            const nextId = resolveMsgIdFromDomOrRecord(el, message, true);
             this.updateMountMsgId(mount, nextId);
             this.syncMountDecoration(mount);
         };

@@ -70,6 +70,7 @@ export interface ChatInteractionConfig {
     confirmGroupAdminRecall: boolean;
     confirmGroupEssence: boolean;
     pokeAvatarSpring: boolean;
+    reactionAvatars: boolean;
 }
 
 export interface ClientEnhancementConfig {
@@ -111,6 +112,7 @@ export const DEFAULT_CONFIG: CloverUtilsConfig = {
         confirmGroupAdminRecall: true,
         confirmGroupEssence: true,
         pokeAvatarSpring: true,
+        reactionAvatars: true,
     },
     enhancement: {
         bypassUrlCheck: true,
@@ -300,6 +302,10 @@ export function normalizeConfig(
                 ci.pokeAvatarSpring,
                 base.chatInteraction.pokeAvatarSpring,
             ),
+            reactionAvatars: asBool(
+                ci.reactionAvatars,
+                base.chatInteraction.reactionAvatars,
+            ),
         },
         enhancement: {
             bypassUrlCheck: asBool(
@@ -476,4 +482,19 @@ export function toAppImgUrl(localPath: string): string {
         return trimmed;
     }
     return encodeURI(`appimg://${trimmed.replaceAll("\\", "/")}`);
+}
+
+export function setBoundedMap<K, V>(
+    map: Map<K, V>,
+    key: K,
+    value: V,
+    limit: number,
+): void {
+    if (!map.has(key) && map.size >= limit) {
+        const oldest = map.keys().next().value;
+        if (oldest !== undefined) {
+            map.delete(oldest);
+        }
+    }
+    map.set(key, value);
 }

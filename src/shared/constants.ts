@@ -12,6 +12,7 @@ export const BRIDGE_RPC = {
     OPEN_EXTERNAL_URL: "openExternalUrl",
     GET_RECALLED_LIST: "getRecalledList",
     RESOLVE_AVATAR_PENDANTS: "resolveAvatarPendants",
+    GET_REACTION_USERS: "getReactionUsers",
 } as const;
 
 export const CORE_BRIDGE_RPC = {
@@ -56,6 +57,23 @@ export interface AvatarPendantQuery {
     uin?: string;
     pendantId?: string;
     guildAvatarPendant?: string;
+}
+
+export interface ReactionUsersQuery {
+    chatType: number;
+    peerUid: string;
+    guildId?: string;
+    msgSeq: string;
+    emojiId: string;
+    count: number;
+}
+
+export interface ReactionUserInfo {
+    uid: string;
+    uin: string;
+    nickName: string;
+    avatarPath: string;
+    avatarUrl: string;
 }
 
 export interface CoreRecallEvent {

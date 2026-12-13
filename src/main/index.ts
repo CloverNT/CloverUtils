@@ -4,8 +4,8 @@ import type { PluginStats, PluginStatus } from "../shared";
 import type { MainFeature, MainFeatureEnv, SelfAccountState } from "./features/types";
 import {
     BRIDGE_RPC,
+    normalizeNumericId,
     PLUGIN_VERSION,
-
 } from "../shared";
 import { ConfigStore } from "./config-store";
 import { AntiRecallFeature } from "./features/anti-recall";
@@ -14,10 +14,8 @@ import { AvatarPendantFeature } from "./features/avatar-pendant";
 import { HiddenEmojisFeature } from "./features/hidden-emojis";
 import { ImagePreCacheFeature } from "./features/image-precache";
 import { MarkdownLinksFeature } from "./features/markdown-links";
+import { ReactionUsersFeature } from "./features/reaction-users";
 import { ScreenCaptureFeature } from "./features/screen-capture";
-import {
-    normalizeUin,
-} from "./features/types";
 import { UpdateBlockerFeature } from "./features/update-blocker";
 import { UrlSafetyBypassFeature } from "./features/url-safety-bypass";
 
@@ -31,6 +29,7 @@ function createMainFeatures(): MainFeature[] {
         new UpdateBlockerFeature(),
         new ImagePreCacheFeature(),
         new AvatarPendantFeature(),
+        new ReactionUsersFeature(),
         new ScreenCaptureFeature(),
     ];
 }
@@ -66,7 +65,7 @@ export function initMain(ctx: CloverContext): void {
         try {
             const info = await ctx.nt.auth.getSelfInfo();
             if (info) {
-                const uin = normalizeUin(info.uin);
+                const uin = normalizeNumericId(info.uin);
                 if (uin)
                     selfState.uin = uin;
                 if (info.uid)
@@ -116,7 +115,7 @@ export function initMain(ctx: CloverContext): void {
 
     ctx.onReady(async ev => {
         if (ev) {
-            const uin = normalizeUin(ev.uin);
+            const uin = normalizeNumericId(ev.uin);
             if (uin)
                 selfState.uin = uin;
             if (ev.uid)

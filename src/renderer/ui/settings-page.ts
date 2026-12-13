@@ -284,6 +284,15 @@ export function registerCloverUtilsSettingsPage(): () => void {
                                 chatInteraction: { pokeAvatarSpring: v },
                             }),
                     ),
+                    createToggleRow(
+                        "贴表情显示头像",
+                        "以贴表情者头像代替数量，三人以内并排或堆叠，更多显示数字，右键查看列表",
+                        ci.reactionAvatars,
+                        v =>
+                            void applyPatch({
+                                chatInteraction: { reactionAvatars: v },
+                            }),
+                    ),
                 ]);
                 nodes.push(chatInteractionGroup);
 

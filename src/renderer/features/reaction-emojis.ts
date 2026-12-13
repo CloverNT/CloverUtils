@@ -62,9 +62,6 @@ type ComputedPropDef<TInst, TRet>
 interface VueOptionsLike {
     computed?: Record<string, unknown>;
     methods?: Record<string, unknown>;
-    props?: Record<string, unknown>;
-    components?: Record<string, unknown>;
-    created?: (...args: unknown[]) => unknown;
 }
 
 interface ReactionItemVmLike {
@@ -135,22 +132,6 @@ function resolveXmlGrayTipOptions(val: unknown): VueOptionsLike | null {
         && typeof opts.methods === "object"
         && "getViewProfileStatus" in opts.methods
         ? opts
-        : null;
-}
-
-function extractReactionItemOptions(
-    val: unknown,
-): (VueOptionsLike & { created: (...args: unknown[]) => unknown }) | null {
-    const opts = resolveVueComponentOptions(val);
-    const candidate = opts?.components?.ReactionItem
-        ? resolveVueComponentOptions(opts.components.ReactionItem)
-        : opts;
-    return candidate
-        && typeof candidate.created === "function"
-        && candidate.props
-        && typeof candidate.props === "object"
-        && "reactionData" in candidate.props
-        ? (candidate as VueOptionsLike & { created: (...args: unknown[]) => unknown })
         : null;
 }
 
@@ -681,23 +662,6 @@ export class ReactionEmojisFeature implements RendererFeature {
                             }
                         }
                     : null;
-            }),
-            onMatchingVueOptions(extractReactionItemOptions, opts => {
-                const origCreated = opts.created;
-                const wrappedCreated = function (
-                    this: ReactionItemVmLike,
-                    ...args: unknown[]
-                ): unknown {
-                    const ret = origCreated.apply(this, args);
-                    applyFallbackToReactionVm(this);
-                    return ret;
-                };
-                opts.created = wrappedCreated;
-                return () => {
-                    if (opts.created === wrappedCreated) {
-                        opts.created = origCreated;
-                    }
-                };
             }),
             vue.onComponent(
                 {

@@ -10,23 +10,20 @@ import { AvatarPendantRendererFeature } from "./features/avatar-pendant";
 import { ChatInteractionFeature } from "./features/chat-interaction";
 import { CjkSpacingFeature } from "./features/cjk-spacing";
 import { MarkdownRenderFeature } from "./features/markdown-render";
+import { ReactionAvatarsFeature } from "./features/reaction-avatars";
 import { ReactionEmojisFeature } from "./features/reaction-emojis";
 import { UpdateUiBlockerFeature } from "./features/update-ui-blocker";
 import { registerCloverUtilsSettingsPage } from "./ui/settings-page";
 
-function createRendererFeatures(
-    reactionEmojis: ReactionEmojisFeature,
-    chatInteraction: ChatInteractionFeature,
-    arkDirectLink: ArkDirectLinkFeature,
-    updateUiBlocker: UpdateUiBlockerFeature,
-): RendererFeature[] {
+function createRendererFeatures(): RendererFeature[] {
     return [
-        reactionEmojis,
-        chatInteraction,
-        arkDirectLink,
-        updateUiBlocker,
+        new ReactionEmojisFeature(),
+        new ChatInteractionFeature(),
+        new ArkDirectLinkFeature(),
+        new UpdateUiBlockerFeature(),
         new AntiRecallRendererFeature(),
         new AvatarPendantRendererFeature(),
+        new ReactionAvatarsFeature(),
         new MarkdownRenderFeature(),
         new CjkSpacingFeature(),
     ];
@@ -61,28 +58,27 @@ export function initRenderer(): () => void {
         return unregisterSettings;
     }
 
-    const reactionEmojis = new ReactionEmojisFeature();
-    reactionEmojis.installHooks();
+    const features = createRendererFeatures();
+    for (const feature of features) {
+        feature.installHooks?.();
+    }
 
-    const chatInteraction = new ChatInteractionFeature();
-    chatInteraction.installHooks();
-
-    const arkDirectLink = new ArkDirectLinkFeature();
-    arkDirectLink.installHooks();
-
-    const updateUiBlocker = new UpdateUiBlockerFeature();
-    updateUiBlocker.installHooks();
-
-    const features = createRendererFeatures(
-        reactionEmojis,
-        chatInteraction,
-        arkDirectLink,
-        updateUiBlocker,
-    );
     let currentConfig: CloverUtilsConfig = structuredClone(DEFAULT_CONFIG);
     let initialized = false;
     let disposed = false;
     let unsubscribeStream: (() => void) | null = null;
+
+    const disposeFeatures = (onlyHooked: boolean): void => {
+        for (const feature of features.toReversed()) {
+            if (onlyHooked && !feature.installHooks) {
+                continue;
+            }
+            try {
+                feature.dispose();
+            }
+            catch {}
+        }
+    };
 
     const cleanupAll = (): void => {
         if (disposed)
@@ -91,19 +87,7 @@ export function initRenderer(): () => void {
         unregisterSettings();
         unsubscribeStream?.();
         unsubscribeStream = null;
-        if (!initialized) {
-            reactionEmojis.dispose();
-            chatInteraction.dispose();
-            arkDirectLink.dispose();
-            updateUiBlocker.dispose();
-            return;
-        }
-        for (const feature of features.toReversed()) {
-            try {
-                feature.dispose();
-            }
-            catch {}
-        }
+        disposeFeatures(!initialized);
     };
 
     const bootstrap = async (): Promise<void> => {
@@ -117,10 +101,7 @@ export function initRenderer(): () => void {
                 && readyInfo.kind !== "guild"
                 && readyInfo.kind !== "record")
         ) {
-            reactionEmojis.dispose();
-            chatInteraction.dispose();
-            arkDirectLink.dispose();
-            updateUiBlocker.dispose();
+            disposeFeatures(true);
             return;
         }
 

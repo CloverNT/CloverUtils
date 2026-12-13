@@ -3,7 +3,7 @@ import type { AvatarPendantQuery, CloverUtilsConfig } from "../../shared";
 import type { RendererFeature } from "./types";
 
 import { chat, dom } from "clover:renderer";
-import { normalizeNumericId } from "../../shared";
+import { normalizeNumericId, setBoundedMap } from "../../shared";
 import { cloverUtilsApi } from "../bridge-client";
 
 const STYLE_ID = "cloverutils-avatar-pendant-styles";
@@ -13,6 +13,7 @@ const PENDANT_KEY_ATTR = "data-cu-pendant-key";
 const RENDERER_CACHE_TTL_MS = 10 * 60 * 1000;
 const NEGATIVE_CACHE_TTL_MS = 3 * 60 * 1000;
 const BATCH_FLUSH_DELAY_MS = 16;
+const MAX_URL_CACHE_ENTRIES = 1024;
 
 const AVATAR_PENDANT_CSS = `
 .message-container .avatar-span {
@@ -221,8 +222,7 @@ export class AvatarPendantRendererFeature implements RendererFeature {
     ): Cleanup {
         const mount: TrackedAvatarMount = {
             containerEl,
-            avatarSpan: containerEl.querySelector<HTMLElement>(":scope > .avatar-span")
-                ?? containerEl.querySelector<HTMLElement>(".avatar-span"),
+            avatarSpan: containerEl.querySelector<HTMLElement>(".avatar-span"),
             observer: null,
             rafId: 0,
             currentKey: "",
@@ -393,9 +393,7 @@ export class AvatarPendantRendererFeature implements RendererFeature {
         }
 
         if (!mount.avatarSpan || !mount.avatarSpan.isConnected) {
-            mount.avatarSpan
-                = mount.containerEl.querySelector<HTMLElement>(":scope > .avatar-span")
-                    ?? mount.containerEl.querySelector<HTMLElement>(".avatar-span");
+            mount.avatarSpan = mount.containerEl.querySelector<HTMLElement>(".avatar-span");
         }
         const avatarSpan = mount.avatarSpan;
         if (!avatarSpan) {
@@ -416,8 +414,11 @@ export class AvatarPendantRendererFeature implements RendererFeature {
             return;
         }
 
-        if (!avatarSpan.querySelector(`:scope > img.${PENDANT_CLASS}[${PENDANT_KEY_ATTR}="${CSS.escape(identity.key)}"]`)) {
-            this.removePendantElement(avatarSpan);
+        const existingImg = avatarSpan.querySelector<HTMLImageElement>(
+            `:scope > img.${PENDANT_CLASS}`,
+        );
+        if (existingImg && existingImg.getAttribute(PENDANT_KEY_ATTR) !== identity.key) {
+            existingImg.remove();
         }
 
         this.enqueueLookup(identity);
@@ -474,10 +475,15 @@ export class AvatarPendantRendererFeature implements RendererFeature {
                 const url = typeof resolved[item.key] === "string"
                     ? resolved[item.key].trim()
                     : "";
-                this.urlCache.set(item.key, {
-                    url,
-                    expiresAt: now + (url ? RENDERER_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS),
-                });
+                setBoundedMap(
+                    this.urlCache,
+                    item.key,
+                    {
+                        url,
+                        expiresAt: now + (url ? RENDERER_CACHE_TTL_MS : NEGATIVE_CACHE_TTL_MS),
+                    },
+                    MAX_URL_CACHE_ENTRIES,
+                );
 
                 if (!this.enabled) {
                     continue;

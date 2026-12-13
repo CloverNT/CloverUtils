@@ -2,8 +2,6 @@ import type { CloverContext } from "@clovernt/sdk";
 import type { CloverUtilsConfig, PluginStats } from "../../shared";
 import type { ConfigStore } from "../config-store";
 
-export { normalizeNumericId as normalizeUin } from "../../shared";
-
 export interface SelfAccountState {
     uin: string;
     uid: string;

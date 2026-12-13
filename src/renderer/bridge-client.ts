@@ -6,6 +6,8 @@ import type {
     PluginStats,
     PluginStatus,
     PokeStreamEvent,
+    ReactionUserInfo,
+    ReactionUsersQuery,
     RecallNotice,
 } from "../shared";
 
@@ -71,6 +73,13 @@ export const cloverUtilsApi = {
         return pluginBridge.call<Record<string, string>>(
             BRIDGE_RPC.RESOLVE_AVATAR_PENDANTS,
             queries,
+        );
+    },
+
+    getReactionUsers(query: ReactionUsersQuery): Promise<ReactionUserInfo[]> {
+        return pluginBridge.call<ReactionUserInfo[]>(
+            BRIDGE_RPC.GET_REACTION_USERS,
+            query,
         );
     },
 

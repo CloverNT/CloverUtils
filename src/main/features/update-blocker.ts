@@ -1,6 +1,7 @@
 import type { Cleanup } from "@clovernt/sdk";
 import type { MainFeature, MainFeatureEnv } from "./types";
 
+import { normalizeNumericId } from "../../shared";
 import { onWrapperExports, patchMethod } from "../wrapper-hook";
 
 const HOTUPDATE_UNITED_GROUPS = new Set<string>([
@@ -21,18 +22,8 @@ const HOTUPDATE_UNITED_GROUPS = new Set<string>([
     "107791",
 ]);
 
-function normalizeGroupId(group: unknown): string {
-    if (typeof group === "string") {
-        return group.trim();
-    }
-    if (typeof group === "number" && Number.isFinite(group)) {
-        return String(Math.trunc(group));
-    }
-    return "";
-}
-
 function isUpdateGroup(group: unknown): boolean {
-    const id = normalizeGroupId(group);
+    const id = normalizeNumericId(group);
     return Boolean(id && HOTUPDATE_UNITED_GROUPS.has(id));
 }
 
@@ -51,12 +42,12 @@ function extractPushGroup(payload: unknown): string {
     }
     if (typeof payload === "object") {
         const obj = payload as Record<string, unknown>;
-        const direct = normalizeGroupId(obj.group);
+        const direct = normalizeNumericId(obj.group);
         if (direct) {
             return direct;
         }
         if (obj.configData && typeof obj.configData === "object") {
-            return normalizeGroupId((obj.configData as Record<string, unknown>).group);
+            return normalizeNumericId((obj.configData as Record<string, unknown>).group);
         }
     }
     return "";
@@ -84,7 +75,7 @@ function filterGroupsInPlace(rawArg: unknown): {
     const arr = rawArg as unknown[];
     const removed: string[] = [];
     const filtered = arr.filter(item => {
-        const id = normalizeGroupId(item);
+        const id = normalizeNumericId(item);
         if (id && HOTUPDATE_UNITED_GROUPS.has(id)) {
             removed.push(id);
             return false;
@@ -112,6 +103,9 @@ export class UpdateBlockerFeature implements MainFeature {
         const registeredListeners = new Set<{
             onUnitedConfigUpdate?: (data: unknown) => void;
         }>();
+        this.cleanups.push(() => {
+            registeredListeners.clear();
+        });
 
         const notifyEmptyConfigNextTick = (groups: string[]): void => {
             if (groups.length === 0 || registeredListeners.size === 0) {
@@ -170,7 +164,7 @@ export class UpdateBlockerFeature implements MainFeature {
                 }),
                 patchMethod(svc, "loadUnitedConfig", orig => {
                     return function (this: unknown, ...args: unknown[]): unknown {
-                        const group = normalizeGroupId(args[0]);
+                        const group = normalizeNumericId(args[0]);
                         if (isEnabled() && group && HOTUPDATE_UNITED_GROUPS.has(group)) {
                             notifyEmptyConfigNextTick([group]);
                             return Promise.resolve({
@@ -184,7 +178,7 @@ export class UpdateBlockerFeature implements MainFeature {
                 }),
                 patchMethod(svc, "isUnitedConfigSwitchOn", orig => {
                     return function (this: unknown, ...args: unknown[]): unknown {
-                        const group = normalizeGroupId(args[0]);
+                        const group = normalizeNumericId(args[0]);
                         if (isEnabled() && group && HOTUPDATE_UNITED_GROUPS.has(group)) {
                             return Promise.resolve({
                                 result: 0,

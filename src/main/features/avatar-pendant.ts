@@ -2,15 +2,15 @@ import type { Cleanup } from "@clovernt/sdk";
 import type { AvatarPendantQuery } from "../../shared";
 import type { MainFeature, MainFeatureEnv } from "./types";
 
-import { BRIDGE_RPC, normalizeNumericId, toAppImgUrl } from "../../shared";
+import {
+    BRIDGE_RPC,
+    normalizeNumericId,
+    setBoundedMap,
+    toAppImgUrl,
+} from "../../shared";
 
-interface CachedUserPendant {
-    pendantId: string;
-    expiresAt: number;
-}
-
-interface CachedPendantUrl {
-    url: string;
+interface CachedString {
+    value: string;
     expiresAt: number;
 }
 
@@ -49,8 +49,8 @@ export class AvatarPendantFeature implements MainFeature {
 
     private env!: MainFeatureEnv;
     private cleanups: Cleanup[] = [];
-    private userCache = new Map<string, CachedUserPendant>();
-    private pendantUrlCache = new Map<string, CachedPendantUrl>();
+    private userCache = new Map<string, CachedString>();
+    private pendantUrlCache = new Map<string, CachedString>();
     private guildPendantUrlCache = new Map<string, string>();
     private inflightUser = new Map<string, Promise<string>>();
     private inflightPendantUrl = new Map<string, Promise<string>>();
@@ -122,48 +122,41 @@ export class AvatarPendantFeature implements MainFeature {
         this.inflightPendantUrl.clear();
     }
 
+    private setTtlCache(
+        cache: Map<string, CachedString>,
+        key: string,
+        value: string,
+        ttlMs: number,
+    ): void {
+        setBoundedMap(cache, key, { value, expiresAt: Date.now() + ttlMs }, MAX_CACHE_ENTRIES);
+    }
+
+    private getTtlCache(
+        cache: Map<string, CachedString>,
+        key: string,
+    ): string | undefined {
+        const hit = cache.get(key);
+        if (!hit) {
+            return undefined;
+        }
+        if (Date.now() > hit.expiresAt) {
+            cache.delete(key);
+            return undefined;
+        }
+        return hit.value;
+    }
+
     private setUserCache(cacheKey: string, pendantId: string, ttlMs: number): void {
-        if (this.userCache.size >= MAX_CACHE_ENTRIES && !this.userCache.has(cacheKey)) {
-            const oldest = this.userCache.keys().next().value;
-            if (typeof oldest === "string") {
-                this.userCache.delete(oldest);
-            }
-        }
-        this.userCache.set(cacheKey, {
-            pendantId,
-            expiresAt: Date.now() + ttlMs,
-        });
-    }
-
-    private getUserCache(cacheKey: string): string | undefined {
-        const hit = this.userCache.get(cacheKey);
-        if (!hit) {
-            return undefined;
-        }
-        if (Date.now() > hit.expiresAt) {
-            this.userCache.delete(cacheKey);
-            return undefined;
-        }
-        return hit.pendantId;
-    }
-
-    private getPendantUrlCache(pendantId: string): string | undefined {
-        const hit = this.pendantUrlCache.get(pendantId);
-        if (!hit) {
-            return undefined;
-        }
-        if (Date.now() > hit.expiresAt) {
-            this.pendantUrlCache.delete(pendantId);
-            return undefined;
-        }
-        return hit.url;
+        this.setTtlCache(this.userCache, cacheKey, pendantId, ttlMs);
     }
 
     private setPendantUrlCache(pendantId: string, url: string): void {
-        this.pendantUrlCache.set(pendantId, {
+        this.setTtlCache(
+            this.pendantUrlCache,
+            pendantId,
             url,
-            expiresAt: Date.now() + (url ? PENDANT_URL_TTL_MS : NEGATIVE_URL_TTL_MS),
-        });
+            url ? PENDANT_URL_TTL_MS : NEGATIVE_URL_TTL_MS,
+        );
     }
 
     private async resolveSingleQuery(q: AvatarPendantQuery): Promise<string> {
@@ -179,7 +172,7 @@ export class AvatarPendantFeature implements MainFeature {
             try {
                 const rawUrl = await this.env.ctx.nt.guild.getFullAvatarPendantUrl(guildMeta);
                 const normalized = normalizeHttpsUrl(rawUrl);
-                this.guildPendantUrlCache.set(guildMeta, normalized);
+                setBoundedMap(this.guildPendantUrlCache, guildMeta, normalized, MAX_CACHE_ENTRIES);
                 return normalized;
             }
             catch {
@@ -212,13 +205,13 @@ export class AvatarPendantFeature implements MainFeature {
 
     private async lookupUserPendantId(uid: string, uin: string): Promise<string> {
         if (uid) {
-            const cached = this.getUserCache(`uid:${uid}`);
+            const cached = this.getTtlCache(this.userCache, `uid:${uid}`);
             if (cached !== undefined) {
                 return cached;
             }
         }
         if (uin) {
-            const cached = this.getUserCache(`uin:${uin}`);
+            const cached = this.getTtlCache(this.userCache, `uin:${uin}`);
             if (cached !== undefined) {
                 return cached;
             }
@@ -277,7 +270,7 @@ export class AvatarPendantFeature implements MainFeature {
     }
 
     private async resolvePendantImageUrl(pendantId: string): Promise<string> {
-        const cached = this.getPendantUrlCache(pendantId);
+        const cached = this.getTtlCache(this.pendantUrlCache, pendantId);
         if (cached !== undefined) {
             return cached;
         }

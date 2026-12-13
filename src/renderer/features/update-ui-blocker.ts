@@ -7,8 +7,7 @@ import { dom, vue } from "clover:renderer";
 const STYLE_ID = "cloverutils-update-ui-blocker-styles";
 
 const HIDE_UPDATE_MENU_CSS = `
-.q-context-menu-item:has(.setting-item-update),
-.more-menu .q-context-menu-item:has(.setting-item-update) {
+.q-context-menu-item:has(.setting-item-update) {
     display: none !important;
 }
 `;
@@ -158,9 +157,9 @@ export class UpdateUiBlockerFeature implements RendererFeature {
         this.syncUiState();
     }
 
-    onConfigChange(next: CloverUtilsConfig, prev: CloverUtilsConfig): void {
+    onConfigChange(next: CloverUtilsConfig): void {
         const nextEnabled = next.enhancement.disableUpdateCheck;
-        if (nextEnabled === prev.enhancement.disableUpdateCheck && nextEnabled === this.enabled) {
+        if (nextEnabled === this.enabled) {
             return;
         }
         this.enabled = nextEnabled;
