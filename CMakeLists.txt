@@ -7,7 +7,7 @@ endif ()
 project(CloverUtilsCore LANGUAGES C CXX)
 
 if (NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang")
-    message(FATAL_ERROR "CloverUtilsCore must be compiled with Clang (clang-cl on Windows, clang++ on Linux) to match CloverNT's libc++ (__Cr) ABI. Current compiler: ${CMAKE_CXX_COMPILER_ID}")
+    message(FATAL_ERROR "CloverUtilsCore must be compiled with Clang (clang-cl on Windows, clang++ on Linux/macOS) to match CloverNT's C++ ABI. Current compiler: ${CMAKE_CXX_COMPILER_ID}")
 endif ()
 
 set(CMAKE_CXX_STANDARD 23)
@@ -54,7 +54,14 @@ target_compile_options(${PROJECT_NAME} PRIVATE -Wno-deprecated-declarations)
 
 if (WIN32)
     target_compile_definitions(${PROJECT_NAME} PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
-    target_link_libraries(${PROJECT_NAME} PRIVATE CloverNT::Core user32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE CloverNT::Core)
+elseif (APPLE)
+    set_target_properties(${PROJECT_NAME} PROPERTIES
+            BUILD_RPATH "@loader_path"
+            INSTALL_RPATH "@loader_path")
+    target_link_options(${PROJECT_NAME} PRIVATE
+            "LINKER:-undefined,dynamic_lookup"
+            $<$<NOT:$<CONFIG:Debug>>:LINKER:-dead_strip>)
 else ()
     target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--exclude-libs,ALL")
 endif ()

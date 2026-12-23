@@ -45,6 +45,18 @@ struct StringReleaseHooks {
         return {};
     }
 
+#if defined(CloverNT_SYSTEM_MACOS) && defined(CloverNT_ARCH_ARM64)
+    const unsigned char tag = raw->bytes[23];
+    if ((tag & 0x80U) == 0U) {
+        const std::size_t len = std::min<std::size_t>(tag, 22U);
+        return std::string(reinterpret_cast<const char*>(raw->bytes), len);
+    }
+
+    std::uintptr_t dataPtr = 0;
+    std::uint64_t  size    = 0;
+    std::memcpy(&dataPtr, raw->bytes, sizeof(dataPtr));
+    std::memcpy(&size, raw->bytes + 8, sizeof(size));
+#else
     const unsigned char tag = raw->bytes[0];
     if ((tag & 1U) == 0U) {
         const std::size_t len = std::min<std::size_t>(tag >> 1U, 22U);
@@ -55,6 +67,7 @@ struct StringReleaseHooks {
     std::uintptr_t dataPtr = 0;
     std::memcpy(&size, raw->bytes + 8, sizeof(size));
     std::memcpy(&dataPtr, raw->bytes + 16, sizeof(dataPtr));
+#endif
 
     if (size == 0 || dataPtr == 0) {
         return {};
@@ -72,6 +85,15 @@ inline void releaseNtString(RawNtString& raw, const StringReleaseHooks& hooks) n
         raw = {};
         return;
     }
+#if defined(CloverNT_SYSTEM_MACOS) && defined(CloverNT_ARCH_ARM64)
+    if ((raw.bytes[23] & 0x80U) != 0U && hooks.operatorDelete != nullptr) {
+        void* heapPtr = nullptr;
+        std::memcpy(&heapPtr, raw.bytes, sizeof(heapPtr));
+        if (heapPtr != nullptr) {
+            hooks.operatorDelete(heapPtr);
+        }
+    }
+#else
     if ((raw.bytes[0] & 1U) != 0U && hooks.operatorDelete != nullptr) {
         void* heapPtr = nullptr;
         std::memcpy(&heapPtr, raw.bytes + 16, sizeof(heapPtr));
@@ -79,6 +101,7 @@ inline void releaseNtString(RawNtString& raw, const StringReleaseHooks& hooks) n
             hooks.operatorDelete(heapPtr);
         }
     }
+#endif
     raw = {};
 }
 

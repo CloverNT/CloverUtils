@@ -202,6 +202,101 @@ namespace {
         }
         return funcs;
     }
+#elif defined(CloverNT_SYSTEM_MACOS)
+    [[nodiscard]] auto parseUnwindFunctions(const Module& module) -> std::vector<FuncBounds> {
+        std::vector<FuncBounds> funcs;
+        const auto              unwindSec = module.findSection("__TEXT,__unwind_info");
+        if (!unwindSec) {
+            return funcs;
+        }
+        const auto [uBase, uSize] = *unwindSec;
+        if (uSize < 28) {
+            return funcs;
+        }
+        const auto* const raw = reinterpret_cast<const std::uint8_t*>(uBase);
+
+        std::uint32_t version = 0;
+        std::uint32_t idxOff  = 0;
+        std::uint32_t idxCnt  = 0;
+        std::memcpy(&version, raw, sizeof(version));
+        std::memcpy(&idxOff, raw + 20, sizeof(idxOff));
+        std::memcpy(&idxCnt, raw + 24, sizeof(idxCnt));
+        if (version != 1U || idxCnt < 2U) {
+            return funcs;
+        }
+        const std::size_t idxBytes = static_cast<std::size_t>(idxCnt) * 12U;
+        if (idxOff > uSize || idxBytes > uSize - idxOff) {
+            return funcs;
+        }
+
+        const Address        modBase = module.base();
+        std::vector<Address> starts;
+        starts.reserve(static_cast<std::size_t>(idxCnt) * 64U);
+
+        for (std::uint32_t i = 0; i + 1 < idxCnt; ++i) {
+            const std::size_t entryOff = static_cast<std::size_t>(idxOff) + static_cast<std::size_t>(i) * 12U;
+            std::uint32_t     fnOff    = 0;
+            std::uint32_t     pageOff  = 0;
+            std::memcpy(&fnOff, raw + entryOff, sizeof(fnOff));
+            std::memcpy(&pageOff, raw + entryOff + 4, sizeof(pageOff));
+            if (pageOff == 0U || pageOff > uSize || uSize - pageOff < 8U) {
+                continue;
+            }
+            const std::uint8_t* const page = raw + pageOff;
+            std::uint32_t             kind = 0;
+            std::memcpy(&kind, page, sizeof(kind));
+
+            std::uint16_t eOff = 0;
+            std::uint16_t eCnt = 0;
+            std::memcpy(&eOff, page + 4, sizeof(eOff));
+            std::memcpy(&eCnt, page + 6, sizeof(eCnt));
+
+            if (kind == 2U) {
+                const std::size_t need = static_cast<std::size_t>(eOff) + static_cast<std::size_t>(eCnt) * 8U;
+                if (need > uSize - pageOff) {
+                    continue;
+                }
+                for (std::uint16_t j = 0; j < eCnt; ++j) {
+                    std::uint32_t fOff = 0;
+                    std::memcpy(&fOff, page + eOff + static_cast<std::size_t>(j) * 8U, sizeof(fOff));
+                    starts.push_back(modBase + fOff);
+                }
+            } else if (kind == 3U) {
+                const std::size_t need = static_cast<std::size_t>(eOff) + static_cast<std::size_t>(eCnt) * 4U;
+                if (need > uSize - pageOff) {
+                    continue;
+                }
+                for (std::uint16_t j = 0; j < eCnt; ++j) {
+                    std::uint32_t packed = 0;
+                    std::memcpy(&packed, page + eOff + static_cast<std::size_t>(j) * 4U, sizeof(packed));
+                    starts.push_back(modBase + fnOff + (packed & 0x00FFFFFFU));
+                }
+            }
+        }
+
+        if (starts.empty()) {
+            return funcs;
+        }
+
+        std::uint32_t sentinelOff = 0;
+        std::memcpy(&sentinelOff, raw + idxOff + static_cast<std::size_t>(idxCnt - 1U) * 12U, sizeof(sentinelOff));
+        const Address sentinelEnd = modBase + sentinelOff;
+
+        std::ranges::sort(starts);
+        const auto dup = std::ranges::unique(starts);
+        starts.erase(dup.begin(), dup.end());
+
+        funcs.reserve(starts.size());
+        for (std::size_t i = 0; i < starts.size(); ++i) {
+            const Address next = (i + 1 < starts.size())
+                                         ? starts[i + 1]
+                                         : (sentinelEnd > starts[i] ? sentinelEnd : starts[i] + 0x4000U);
+            if (next > starts[i]) {
+                funcs.push_back({.begin = starts[i], .end = next});
+            }
+        }
+        return funcs;
+    }
 #endif
 
 }
@@ -210,6 +305,8 @@ auto resolveByStringXref(const Module& module, const std::string_view functionNa
     try {
 #if defined(CloverNT_SYSTEM_WINDOWS)
         const auto roSec = module.findSection(".rdata");
+#elif defined(CloverNT_SYSTEM_MACOS)
+        const auto roSec = module.findSection("__TEXT,__cstring");
 #else
         const auto roSec = module.findSection(".rodata");
 #endif

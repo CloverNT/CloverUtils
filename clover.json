@@ -26,6 +26,16 @@
             "entry": "bin/CloverUtilsCore.so"
         },
         {
+            "id": "core-macos",
+            "type": "native",
+            "platform": "macos",
+            "environments": [
+                "desktop",
+                "headless"
+            ],
+            "entry": "bin/CloverUtilsCore.dylib"
+        },
+        {
             "id": "ui",
             "type": "js",
             "format": "esm",

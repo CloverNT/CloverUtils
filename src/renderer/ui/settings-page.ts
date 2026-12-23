@@ -333,7 +333,7 @@ export function registerCloverUtilsSettingsPage(): () => void {
                     ),
                     createToggleRow(
                         "启用反截屏保护",
-                        "对当前全部窗口及后续新创建的窗口开启系统级防截屏保护（仅 Windows）",
+                        "对当前全部窗口及后续新创建的窗口开启系统级防截屏保护（Windows / macOS）",
                         enh.antiScreenCapture,
                         v =>
                             void applyPatch({

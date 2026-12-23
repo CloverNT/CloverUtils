@@ -18,7 +18,6 @@ export const BRIDGE_RPC = {
 export const CORE_BRIDGE_RPC = {
     SYNC_ANTI_RECALL_CONFIG: "coreSyncAntiRecallConfig",
     DRAIN_BUFFERED_RECALLS: "coreDrainBufferedRecalls",
-    SYNC_SCREEN_CAPTURE: "coreSyncScreenCapture",
 } as const;
 
 export const CORE_BRIDGE_STREAM = {
@@ -43,12 +42,6 @@ export interface CoreAntiRecallStatus {
     wrapperLoaded: boolean;
     recallHooked: boolean;
     tracelessHooked: boolean;
-}
-
-export interface CoreScreenCaptureStatus {
-    supported: boolean;
-    enabled: boolean;
-    appliedCount: number;
 }
 
 export interface AvatarPendantQuery {
