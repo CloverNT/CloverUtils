@@ -19,6 +19,9 @@ const RECALLED_ATTR = "data-clover-recalled";
 const RECALLED_BAR_CLASS = "cu-recalled-bar";
 const RECALLED_BAR_SELF_CLASS = "cu-recalled-bar--self";
 const RECALLED_BADGE_CLASS = "cu-recalled-badge";
+const MAX_RENDERER_NOTICE_CACHE = 4096;
+const MAX_CHECKED_MSG_IDS = 8192;
+const LOOKUP_BATCH_DELAY_MS = 16;
 
 const RECALL_ICON_SVG = `<svg viewBox="0 0 16 16" width="11" height="11" fill="none" stroke="currentColor" stroke-width="1.55" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5.5 3.5L2.5 6.5L5.5 9.5"/><path d="M3 6.5H9.75C11.8211 6.5 13.5 8.17893 13.5 10.25C13.5 12.3211 11.8211 14 9.75 14H6.5"/></svg>`;
 
@@ -245,6 +248,9 @@ export class AntiRecallRendererFeature implements RendererFeature {
     private disposed = false;
 
     private readonly recalledMap = new Map<string, RecallNotice>();
+    private readonly checkedMsgIds = new Set<string>();
+    private readonly pendingLookupIds = new Set<string>();
+    private lookupFlushTimer: number | null = null;
     private readonly allMounts = new Set<TrackedMessageMount>();
     private readonly mountsByEl = new Map<HTMLElement, TrackedMessageMount>();
     private readonly mountsByMsgId = new Map<string, Set<TrackedMessageMount>>();
@@ -295,13 +301,24 @@ export class AntiRecallRendererFeature implements RendererFeature {
     onConfigChange(next: CloverUtilsConfig, prev: CloverUtilsConfig): void {
         this.config = next.antiRecall;
         if (this.config.enabled && !prev.antiRecall.enabled) {
-            void this.refreshRecalledList();
+            this.checkedMsgIds.clear();
+            for (const mount of this.allMounts) {
+                if (mount.msgId && !this.recalledMap.has(mount.msgId)) {
+                    this.queueLookup(mount.msgId);
+                }
+            }
         }
         this.syncAllMounts();
     }
 
     dispose(): void {
         this.disposed = true;
+        if (this.lookupFlushTimer !== null) {
+            window.clearTimeout(this.lookupFlushTimer);
+            this.lookupFlushTimer = null;
+        }
+        this.pendingLookupIds.clear();
+        this.checkedMsgIds.clear();
         this.stopStream?.();
         this.stopStream = null;
         this.stopMenu?.();
@@ -335,7 +352,7 @@ export class AntiRecallRendererFeature implements RendererFeature {
 
         const inlineNotice = extractInlineRecallNotice(message);
         if (inlineNotice) {
-            this.recalledMap.set(inlineNotice.msgId, inlineNotice);
+            this.rememberNotice(inlineNotice);
         }
 
         const mount: TrackedMessageMount = {
@@ -390,7 +407,6 @@ export class AntiRecallRendererFeature implements RendererFeature {
     }
 
     private async bootstrapRemoteState(): Promise<void> {
-        await this.refreshRecalledList();
         if (this.disposed)
             return;
 
@@ -400,7 +416,7 @@ export class AntiRecallRendererFeature implements RendererFeature {
                     return;
                 if (ev.type === "recalled" && ev.notice?.msgId) {
                     const { msgId } = ev.notice;
-                    this.recalledMap.set(msgId, ev.notice);
+                    this.rememberNotice(ev.notice);
                     this.decorateByMsgId(msgId);
                     window.requestAnimationFrame(() => {
                         if (!this.disposed) {
@@ -422,22 +438,78 @@ export class AntiRecallRendererFeature implements RendererFeature {
         }
     }
 
-    private async refreshRecalledList(): Promise<void> {
-        if (!this.config.enabled)
+    private rememberNotice(notice: RecallNotice): void {
+        if (!this.recalledMap.has(notice.msgId) && this.recalledMap.size >= MAX_RENDERER_NOTICE_CACHE) {
+            const oldest = this.recalledMap.keys().next().value;
+            if (typeof oldest === "string") {
+                this.recalledMap.delete(oldest);
+                this.checkedMsgIds.delete(oldest);
+            }
+        }
+        this.recalledMap.set(notice.msgId, notice);
+        this.markChecked(notice.msgId);
+    }
+
+    private markChecked(msgId: string): void {
+        if (this.checkedMsgIds.has(msgId)) {
             return;
+        }
+        if (this.checkedMsgIds.size >= MAX_CHECKED_MSG_IDS) {
+            const oldest = this.checkedMsgIds.values().next().value;
+            if (typeof oldest === "string") {
+                this.checkedMsgIds.delete(oldest);
+            }
+        }
+        this.checkedMsgIds.add(msgId);
+    }
+
+    private queueLookup(msgId: string): void {
+        if (
+            this.disposed
+            || !this.config.enabled
+            || !msgId
+            || this.recalledMap.has(msgId)
+            || this.checkedMsgIds.has(msgId)
+        ) {
+            return;
+        }
+        this.pendingLookupIds.add(msgId);
+        if (this.lookupFlushTimer !== null) {
+            return;
+        }
+        this.lookupFlushTimer = window.setTimeout(() => {
+            this.lookupFlushTimer = null;
+            void this.flushPendingLookups();
+        }, LOOKUP_BATCH_DELAY_MS);
+    }
+
+    private async flushPendingLookups(): Promise<void> {
+        if (this.disposed || !this.config.enabled || this.pendingLookupIds.size === 0) {
+            this.pendingLookupIds.clear();
+            return;
+        }
+        const batch = Array.from(this.pendingLookupIds);
+        this.pendingLookupIds.clear();
+        for (const id of batch) {
+            this.markChecked(id);
+        }
         try {
-            const list = await cloverUtilsApi.getRecalledList();
-            if (this.disposed)
+            const list = await cloverUtilsApi.getRecalledByIds(batch);
+            if (this.disposed) {
                 return;
+            }
             for (const notice of list) {
                 if (notice?.msgId) {
-                    this.recalledMap.set(notice.msgId, notice);
+                    this.rememberNotice(notice);
+                    this.decorateByMsgId(notice.msgId);
                 }
             }
-            this.syncAllMounts();
         }
         catch (err) {
-            rendererLog.warn(`Failed to fetch recalled message list: ${String(err)}`);
+            for (const id of batch) {
+                this.checkedMsgIds.delete(id);
+            }
+            rendererLog.warn(`Failed to query recalled messages: ${String(err)}`);
         }
     }
 
@@ -461,6 +533,7 @@ export class AntiRecallRendererFeature implements RendererFeature {
                 this.mountsByMsgId.set(nextId, set);
             }
             set.add(mount);
+            this.queueLookup(nextId);
         }
     }
 

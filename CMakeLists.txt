@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.28)
+cmake_minimum_required(VERSION 4.0)
 
 if (NOT DEFINED CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
     set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
@@ -28,12 +28,20 @@ if (CLOVERCORE_SOURCE_DIR)
     endif ()
     set(clovercore_SOURCE_DIR "${CLOVERCORE_SOURCE_DIR}")
 
-    if (CLOVERLOADER_SDK_DIR AND EXISTS "${CLOVERLOADER_SDK_DIR}/include/CloverNT/Runtime/Nt.h")
-        set(_cu_loader_inc "${CLOVERLOADER_SDK_DIR}/include")
-    elseif (EXISTS "${CLOVERCORE_SOURCE_DIR}/../CloverLoader/include/CloverNT/Runtime/Nt.h")
-        set(_cu_loader_inc "${CLOVERCORE_SOURCE_DIR}/../CloverLoader/include")
-    else ()
-        message(FATAL_ERROR "CLOVERLOADER_SDK_DIR must point to a prefix containing include/CloverNT/Runtime/Nt.h when using CLOVERCORE_SOURCE_DIR")
+    set(_cu_loader_inc "")
+    foreach (_cand IN ITEMS
+            "${CLOVERLOADER_SDK_DIR}/include"
+            "${CLOVERCORE_BUILD_DIR}/_deps/cloverloadersdk-src/include"
+            "${CLOVERCORE_BUILD_DIR}/Release/_deps/cloverloadersdk-src/include"
+            "${CLOVERCORE_BUILD_DIR}/Debug/_deps/cloverloadersdk-src/include"
+            "${CLOVERCORE_SOURCE_DIR}/../CloverLoader/include")
+        if (EXISTS "${_cand}/CloverNT/Runtime/Kernel.h")
+            set(_cu_loader_inc "${_cand}")
+            break()
+        endif ()
+    endforeach ()
+    if (NOT _cu_loader_inc)
+        message(FATAL_ERROR "CLOVERLOADER_SDK_DIR must point to a prefix containing include/CloverNT/Runtime/Kernel.h when using CLOVERCORE_SOURCE_DIR")
     endif ()
 
     if (WIN32)
@@ -43,6 +51,10 @@ if (CLOVERCORE_SOURCE_DIR)
         find_library(CU_CLOVERCORE_LIB
                 NAMES CloverCore
                 PATHS
+                "${CLOVERCORE_BUILD_DIR}/src"
+                "${CLOVERCORE_BUILD_DIR}/Release/src"
+                "${CLOVERCORE_BUILD_DIR}/Debug/src"
+                "${CLOVERCORE_BUILD_DIR}/lib"
                 "${CLOVERCORE_BUILD_DIR}"
                 "${CLOVERCORE_BUILD_DIR}/Release"
                 "${CLOVERCORE_BUILD_DIR}/Debug"
@@ -51,12 +63,14 @@ if (CLOVERCORE_SOURCE_DIR)
             message(FATAL_ERROR "CloverCore.lib not found under ${CLOVERCORE_BUILD_DIR}")
         endif ()
         add_library(CloverCore SHARED IMPORTED)
+        add_library(CloverNT::Core ALIAS CloverCore)
         set_target_properties(CloverCore PROPERTIES
                 IMPORTED_IMPLIB "${CU_CLOVERCORE_LIB}"
                 INTERFACE_INCLUDE_DIRECTORIES "${CLOVERCORE_SOURCE_DIR}/include;${_cu_loader_inc}")
     endif ()
 else ()
     include(FetchContent)
+    set(CLOVER_RUNTIME_MODE "desktop" CACHE STRING "" FORCE)
     set(CLOVERNT_GENERATE_DTS OFF CACHE BOOL "" FORCE)
     set(CLOVERNT_BUILD_TESTS OFF CACHE BOOL "" FORCE)
     FetchContent_Declare(CloverCore
@@ -66,6 +80,8 @@ else ()
             EXCLUDE_FROM_ALL)
     FetchContent_MakeAvailable(CloverCore)
 endif ()
+
+include("${clovercore_SOURCE_DIR}/cmake/Platform.cmake")
 
 add_library(${PROJECT_NAME} SHARED
         native/src/Plugin.cpp
@@ -88,27 +104,10 @@ elseif (TARGET CloverNT::Runtime)
             $<TARGET_PROPERTY:CloverNT::Runtime,INTERFACE_INCLUDE_DIRECTORIES>)
 endif ()
 
-if (WIN32)
-    set(CU_SYSTEM_MACRO CloverNT_SYSTEM_WINDOWS)
-else ()
-    set(CU_SYSTEM_MACRO CloverNT_SYSTEM_LINUX)
-endif ()
-
-if (MSVC AND CMAKE_GENERATOR_PLATFORM)
-    set(_cu_arch_raw "${CMAKE_GENERATOR_PLATFORM}")
-elseif (CMAKE_SYSTEM_PROCESSOR)
-    set(_cu_arch_raw "${CMAKE_SYSTEM_PROCESSOR}")
-else ()
-    set(_cu_arch_raw "${CMAKE_HOST_SYSTEM_PROCESSOR}")
-endif ()
-string(TOLOWER "${_cu_arch_raw}" _cu_arch_lower)
-if (_cu_arch_lower MATCHES "arm64|aarch64")
-    set(CU_ARCH_MACRO CloverNT_ARCH_ARM64)
-else ()
-    set(CU_ARCH_MACRO CloverNT_ARCH_X64)
-endif ()
-
-target_compile_definitions(${PROJECT_NAME} PRIVATE ${CU_SYSTEM_MACRO} ${CU_ARCH_MACRO})
+target_compile_definitions(${PROJECT_NAME} PRIVATE
+        ${CloverNT_SYSTEM_MACRO}
+        ${CloverNT_ARCH_MACRO}
+        $<$<NOT:$<PLATFORM_ID:Windows>>:CloverNT_SYSTEM_POSIX>)
 
 if (WIN32)
     target_compile_definitions(${PROJECT_NAME} PRIVATE
@@ -119,7 +118,7 @@ if (WIN32)
     else ()
         target_compile_options(${PROJECT_NAME} PRIVATE -Wno-deprecated-declarations)
     endif ()
-    target_link_libraries(${PROJECT_NAME} PRIVATE CloverCore user32)
+    target_link_libraries(${PROJECT_NAME} PRIVATE CloverNT::Core user32)
 else ()
     target_compile_options(${PROJECT_NAME} PRIVATE -Wno-deprecated-declarations)
     target_link_options(${PROJECT_NAME} PRIVATE "LINKER:--exclude-libs,ALL")
@@ -128,12 +127,6 @@ endif ()
 set(LIBCXX_GITHUB_REPO "CloverNT/libcxx-build")
 set(LIBCXX_ABI_NAMESPACE "__Cr")
 include("${clovercore_SOURCE_DIR}/cmake/Libc++.cmake")
-
-if (WIN32 AND CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC"
-        AND NOT EXISTS "${LIBCXX_ROOT}/include/c++/v1/generator")
-    file(WRITE "${CMAKE_BINARY_DIR}/_libcxx_guard/generator" "\n")
-    target_include_directories(${PROJECT_NAME} SYSTEM PRIVATE "${CMAKE_BINARY_DIR}/_libcxx_guard")
-endif ()
 
 target_use_libcxx(${PROJECT_NAME})
 

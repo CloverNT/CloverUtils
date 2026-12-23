@@ -13,12 +13,14 @@ import { MarkdownRenderFeature } from "./features/markdown-render";
 import { ReactionAvatarsFeature } from "./features/reaction-avatars";
 import { ReactionEmojisFeature } from "./features/reaction-emojis";
 import { UpdateUiBlockerFeature } from "./features/update-ui-blocker";
+import { UrlDirectOpenFeature } from "./features/url-direct-open";
 import { registerCloverUtilsSettingsPage } from "./ui/settings-page";
 
 function createRendererFeatures(): RendererFeature[] {
     return [
         new ReactionEmojisFeature(),
         new ChatInteractionFeature(),
+        new UrlDirectOpenFeature(),
         new ArkDirectLinkFeature(),
         new UpdateUiBlockerFeature(),
         new AntiRecallRendererFeature(),

@@ -211,17 +211,6 @@ export function registerCloverUtilsSettingsPage(): () => void {
                                 }),
                             !ar.enabled,
                         ),
-                        createNumberRow(
-                            "最大记录条数",
-                            "本地保存撤回标记的数量上限，超出后自动清理最早的记录（50~5000）",
-                            ar.maxPersistCount,
-                            { min: 50, max: 5000, step: 50 },
-                            v =>
-                                void applyPatch({
-                                    antiRecall: { maxPersistCount: v },
-                                }),
-                            !ar.enabled,
-                        ),
                     ],
                     {
                         note: "防撤回不修改本地数据库中的原始消息内容，消息搜索与引用回复均可正常使用。请避免直接回复对方已撤回的消息。",

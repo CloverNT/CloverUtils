@@ -63,8 +63,11 @@ export const cloverUtilsApi = {
         );
     },
 
-    getRecalledList(): Promise<RecallNotice[]> {
-        return pluginBridge.call<RecallNotice[]>(BRIDGE_RPC.GET_RECALLED_LIST);
+    getRecalledByIds(msgIds: string[]): Promise<RecallNotice[]> {
+        return pluginBridge.call<RecallNotice[]>(
+            BRIDGE_RPC.GET_RECALLED_BY_IDS,
+            msgIds,
+        );
     },
 
     resolveAvatarPendants(

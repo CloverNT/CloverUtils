@@ -528,7 +528,7 @@ namespace {
                                                  const std::string_view      anchorName,
                                                  std::string_view&           outMethod) -> Memory::Address {
             if (!sig.empty()) {
-                const auto matches = Memory::findAllInSection(Sig::kWrapperModuleName, ".text", sig);
+                const auto matches = Memory::FindAllInSection(Sig::kWrapperModuleName, ".text", sig);
                 if (matches.size() == 1) {
                     outMethod = "signature";
                     return matches.front().get();
@@ -552,7 +552,7 @@ namespace {
                 return true;
             }
 #if defined(CloverNT_SYSTEM_WINDOWS)
-            const auto dtorScan = Memory::findFirstInSection(Sig::kWrapperModuleName, ".text", Sig::kSigNtStringDtor);
+            const auto dtorScan = Memory::FindFirstInSection(Sig::kWrapperModuleName, ".text", Sig::kSigNtStringDtor);
             if (!dtorScan) {
                 logger().error("Failed to resolve std::__qq::string destructor in wrapper.node");
                 return false;
@@ -578,7 +578,7 @@ namespace {
                     return;
                 }
 
-                const auto wrapperMod = Memory::findModule(Sig::kWrapperModuleName);
+                const auto wrapperMod = Memory::FindModule(Sig::kWrapperModuleName);
                 if (!wrapperMod) {
                     return;
                 }
@@ -598,7 +598,7 @@ namespace {
 
                 const Memory::Hook::Options hookOpts{.owner = mOwnerPlugin};
 
-                auto recallHook = Memory::Hook::Inline::create<ReplaceToRecallMsgSig>(
+                auto recallHook = Memory::Hook::Inline::Create<ReplaceToRecallMsgSig>(
                         recallAddr,
                         [this](Memory::Hook::OriginalFunction<ReplaceToRecallMsgSig>& original,
                                void*                                                  mgr,
@@ -626,7 +626,7 @@ namespace {
                                                                        Sig::kAnchorReplaceToTracelessRecall,
                                                                        tracelessMethod);
                 if (tracelessAddr != 0) {
-                    auto tracelessHook = Memory::Hook::Inline::create<ReplaceToTracelessRecallSig>(
+                    auto tracelessHook = Memory::Hook::Inline::Create<ReplaceToTracelessRecallSig>(
                             tracelessAddr,
                             [this](Memory::Hook::OriginalFunction<ReplaceToTracelessRecallSig>& original,
                                    void*                                                        mgr,

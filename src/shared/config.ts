@@ -60,7 +60,6 @@ export interface AntiRecallConfig {
     interceptGroup: boolean;
     interceptPrivate: boolean;
     retainSelfRecall: boolean;
-    maxPersistCount: number;
 }
 
 export interface ChatInteractionConfig {
@@ -103,7 +102,6 @@ export const DEFAULT_CONFIG: CloverUtilsConfig = {
         interceptGroup: true,
         interceptPrivate: true,
         retainSelfRecall: false,
-        maxPersistCount: 500,
     },
     chatInteraction: {
         enablePlusOne: true,
@@ -269,12 +267,6 @@ export function normalizeConfig(
             retainSelfRecall: asBool(
                 ar.retainSelfRecall,
                 base.antiRecall.retainSelfRecall,
-            ),
-            maxPersistCount: clampNumber(
-                ar.maxPersistCount,
-                50,
-                5000,
-                base.antiRecall.maxPersistCount,
             ),
         },
         chatInteraction: {

@@ -12,8 +12,8 @@ importers:
         specifier: ^10.0.0
         version: 10.0.0(@typescript-eslint/typescript-estree@8.75.0(typescript@6.0.3))(@typescript-eslint/utils@8.75.0(eslint@10.16.0)(typescript@6.0.3))(@vue/compiler-sfc@3.5.47)(eslint-plugin-format@2.0.1(eslint@10.16.0))(eslint@10.16.0)(typescript@6.0.3)
       '@clovernt/sdk':
-        specifier: github:CloverNT/clovernt-sdk#dev
-        version: https://codeload.github.com/CloverNT/clovernt-sdk/tar.gz/1e3f05b071da049f9ef65b228a241d2ae270636b(@types/node@22.20.7)(electron@37.10.3)
+        specifier: 0.0.2-6b2ed34
+        version: 0.0.2-6b2ed34(@types/node@22.20.7)(electron@37.10.3)
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7
@@ -145,9 +145,8 @@ packages:
     resolution: {integrity: sha512-tEj8X2No2A1c9NDnZECxiiJ8TP3vmFlN9tLlLeSaMqVW4tUmVG2R4qpv/eP4zymWxnymYLkLcIYVV0VcWj3RCQ==}
     engines: {node: '>= 20.12.0'}
 
-  '@clovernt/sdk@https://codeload.github.com/CloverNT/clovernt-sdk/tar.gz/1e3f05b071da049f9ef65b228a241d2ae270636b':
-    resolution: {tarball: https://codeload.github.com/CloverNT/clovernt-sdk/tar.gz/1e3f05b071da049f9ef65b228a241d2ae270636b}
-    version: 0.0.0-9c7e9bc
+  '@clovernt/sdk@0.0.2-6b2ed34':
+    resolution: {integrity: sha512-y5W1kdNNG5Haxgk0uVtjUCW11LtHJJUJ0nJW2FYgRYkT5bb7rLvxbG4rDtYx8j8+4LiDCNBW5L8dMoAqin0aQQ==}
     peerDependencies:
       '@types/node': '*'
       electron: '*'
@@ -2365,7 +2364,7 @@ snapshots:
       fast-wrap-ansi: 0.2.4
       sisteransi: 2.0.1
 
-  '@clovernt/sdk@https://codeload.github.com/CloverNT/clovernt-sdk/tar.gz/1e3f05b071da049f9ef65b228a241d2ae270636b(@types/node@22.20.7)(electron@37.10.3)':
+  '@clovernt/sdk@0.0.2-6b2ed34(@types/node@22.20.7)(electron@37.10.3)':
     optionalDependencies:
       '@types/node': 22.20.7
       electron: 37.10.3

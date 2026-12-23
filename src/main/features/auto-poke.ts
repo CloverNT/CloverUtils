@@ -343,7 +343,7 @@ export class AutoPokeFeature implements MainFeature {
             return;
         try {
             const self = this.env.getSelf();
-            await this.env.ctx.nt.msg.sendGroupPoke(groupIdStr, targetUinStr);
+            await this.env.ctx.nt.message.sendGroupPoke(groupIdStr, targetUinStr);
             this.env.stats.autoPokeCount += 1;
             this.env.stats.autoPokeGroupCount += 1;
             this.env.stats.lastPokeBackTime = Date.now();
@@ -376,7 +376,7 @@ export class AutoPokeFeature implements MainFeature {
             return;
         try {
             const self = this.env.getSelf();
-            await this.env.ctx.nt.msg.sendFriendPoke(targetUinStr);
+            await this.env.ctx.nt.message.sendFriendPoke(targetUinStr);
             this.env.stats.autoPokeCount += 1;
             this.env.stats.autoPokeFriendCount += 1;
             this.env.stats.lastPokeBackTime = Date.now();

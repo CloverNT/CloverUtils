@@ -135,7 +135,7 @@ export class ReactionUsersFeature implements MainFeature {
 
     private async queryUsers(query: ReactionUsersQuery): Promise<ReactionUserInfo[]> {
         try {
-            const list = await this.env.ctx.nt.msg.getEmojiLikesList(
+            const list = await this.env.ctx.nt.message.getEmojiLikesList(
                 {
                     chatType: query.chatType,
                     peerUid: query.peerUid,

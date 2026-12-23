@@ -1,4 +1,4 @@
-import type { Cleanup } from "@clovernt/sdk";
+import type { Cleanup, MessageEvent } from "@clovernt/sdk";
 import type { AvatarPendantQuery } from "../../shared";
 import type { MainFeature, MainFeatureEnv } from "./types";
 
@@ -12,14 +12,6 @@ import {
 interface CachedString {
     value: string;
     expiresAt: number;
-}
-
-interface MessageEventWithVasLike {
-    senderUid?: unknown;
-    senderUin?: unknown;
-    vasInfo?: {
-        pendantId?: unknown;
-    } | null;
 }
 
 const USER_PENDANT_TTL_MS = 15 * 60 * 1000;
@@ -59,21 +51,15 @@ export class AvatarPendantFeature implements MainFeature {
         this.env = env;
         const { ctx } = env;
 
-        const msgEventId = ctx.events.on("message", (rawEv: unknown) => {
-            if (!rawEv || typeof rawEv !== "object") {
-                return;
-            }
-            const ev = rawEv as MessageEventWithVasLike;
-            if (!ev.vasInfo || typeof ev.vasInfo !== "object") {
+        const msgEventId = ctx.events.on("clovernt:message", (ev: MessageEvent) => {
+            if (!ev.vasInfo) {
                 return;
             }
             const pid = normalizeNumericId(ev.vasInfo.pendantId);
             if (!pid) {
                 return;
             }
-            const uid = typeof ev.senderUid === "string"
-                ? ev.senderUid.trim()
-                : "";
+            const uid = ev.senderUid.trim();
             const uin = normalizeNumericId(ev.senderUin);
             if (uid) {
                 this.setUserCache(`uid:${uid}`, pid, USER_PENDANT_TTL_MS);

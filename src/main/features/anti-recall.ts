@@ -1,24 +1,21 @@
-import type { Cleanup } from "@clovernt/sdk";
+import type { Cleanup, TypedSqliteDatabase } from "@clovernt/sdk";
 import type {
     AntiRecallConfig,
     AntiRecallStreamEvent,
-    CloverUtilsConfig,
     CoreAntiRecallOptions,
     CoreAntiRecallStatus,
     CoreRecallEvent,
     RecallNotice,
 } from "../../shared";
-
 import type { MainFeature, MainFeatureEnv } from "./types";
+
 import {
     existsSync,
-    mkdirSync,
     readFileSync,
     renameSync,
+    rmSync,
     statSync,
-    writeFileSync,
 } from "node:fs";
-
 import { join } from "node:path";
 import {
     BRIDGE_RPC,
@@ -33,8 +30,93 @@ interface RawMessageLike {
     [key: string]: unknown;
 }
 
-const NOTICES_FILE_NAME = "anti-recall-notices.json";
+interface RecallNoticeRow {
+    msg_id: string;
+    msg_seq: string;
+    chat_type: number;
+    peer_uid: string;
+    recalled_at: number;
+    operator_uid: string;
+    operator_name: string;
+    orig_sender_uid: string;
+    is_self_recall: number;
+    is_admin_recall: number;
+    is_traceless: number;
+    wording: string;
+}
+
+interface CountRow {
+    count: number;
+}
+
+const RECALL_DB_FILE_NAME = "anti-recall.db";
+const LEGACY_NOTICES_FILE_NAME = "anti-recall-notices.json";
 const GROUP_MEMBER_CACHE_TTL_MS = 120_000;
+const SQL_BATCH_SIZE = 400;
+
+const SELECT_NOTICE_COLUMNS = `
+    msg_id,
+    msg_seq,
+    chat_type,
+    peer_uid,
+    recalled_at,
+    operator_uid,
+    operator_name,
+    orig_sender_uid,
+    is_self_recall,
+    is_admin_recall,
+    is_traceless,
+    wording
+`;
+
+const UPSERT_NOTICE_SQL = `
+    INSERT INTO recalled_notices (
+        msg_id,
+        msg_seq,
+        chat_type,
+        peer_uid,
+        recalled_at,
+        operator_uid,
+        operator_name,
+        orig_sender_uid,
+        is_self_recall,
+        is_admin_recall,
+        is_traceless,
+        wording
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(msg_id) DO UPDATE SET
+        msg_seq = excluded.msg_seq,
+        chat_type = excluded.chat_type,
+        peer_uid = excluded.peer_uid,
+        recalled_at = excluded.recalled_at,
+        operator_uid = excluded.operator_uid,
+        operator_name = CASE
+            WHEN excluded.operator_name != '' THEN excluded.operator_name
+            ELSE recalled_notices.operator_name
+        END,
+        orig_sender_uid = excluded.orig_sender_uid,
+        is_self_recall = excluded.is_self_recall,
+        is_admin_recall = excluded.is_admin_recall,
+        is_traceless = excluded.is_traceless,
+        wording = excluded.wording
+`;
+
+const INSERT_LEGACY_NOTICE_SQL = `
+    INSERT OR IGNORE INTO recalled_notices (
+        msg_id,
+        msg_seq,
+        chat_type,
+        peer_uid,
+        recalled_at,
+        operator_uid,
+        operator_name,
+        orig_sender_uid,
+        is_self_recall,
+        is_admin_recall,
+        is_traceless,
+        wording
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+`;
 
 const HISTORY_QUERY_CMD_RE
     = /(?:^|\/)(?:getAioFirstViewLatestMsgs(?:AndAddActiveChat)?|getMsgsIncludeSelf(?:AndAddActiveChat)?|getMsgs|getMsgsExt|getMsgsEx|getMsgsWithStatus|getMsgsBySeqAndCount|getMsgsBySeqList|getMsgsByMsgId|getMsgByClientSeqAndTime|getMsgsWithMsgTimeAndClientSeqForC2C|getSingleMsg|getMultiMsg|getLastMessageList|getDiscreteMsgsForGroup|getSourceOfReplyMsg(?:ByClientSeqAndTime)?|queryMsgsWithFilterEx(?:ForAIAssistant)?|queryPicOrVideoMsgs(?:Desktop)?|queryEmoticonMsgs|queryFileMsgsDesktop)$/;
@@ -42,17 +124,89 @@ const HISTORY_QUERY_CMD_RE
 const LIVE_RECV_PUSH_CMD_RE
     = /(?:^|\/)(?:onRecvMsg|onRecvActiveMsg|onAddSendMsg)$/;
 
-function deserializeNoticesFile(rawText: string): RecallNotice[] {
+function rowToNotice(row: RecallNoticeRow): RecallNotice {
+    return {
+        msgId: row.msg_id,
+        msgSeq: row.msg_seq,
+        chatType: Number(row.chat_type) || 0,
+        peerUid: row.peer_uid,
+        recalledAt: Number(row.recalled_at) || 0,
+        operatorUid: row.operator_uid,
+        operatorName: row.operator_name,
+        origSenderUid: row.orig_sender_uid,
+        isSelfRecall: Boolean(row.is_self_recall),
+        isAdminRecall: Boolean(row.is_admin_recall),
+        isTraceless: Boolean(row.is_traceless),
+        wording: row.wording,
+    };
+}
+
+function noticeToParams(notice: RecallNotice) {
+    return [
+        notice.msgId,
+        notice.msgSeq ?? "",
+        notice.chatType,
+        notice.peerUid,
+        notice.recalledAt,
+        notice.operatorUid,
+        notice.operatorName,
+        notice.origSenderUid,
+        notice.isSelfRecall ? 1 : 0,
+        notice.isAdminRecall ? 1 : 0,
+        notice.isTraceless ? 1 : 0,
+        notice.wording,
+    ] as const;
+}
+
+function deserializeLegacyNoticesFile(rawText: string): RecallNotice[] {
     const parsed = JSON.parse(rawText) as { notices?: unknown } | undefined;
     if (!parsed || !Array.isArray(parsed.notices)) {
         return [];
     }
-    return parsed.notices.filter((item): item is RecallNotice => {
-        if (!item || typeof item !== "object")
-            return false;
+    const out: RecallNotice[] = [];
+    for (const item of parsed.notices) {
+        if (!item || typeof item !== "object") {
+            continue;
+        }
         const rec = item as Partial<RecallNotice>;
-        return typeof rec.msgId === "string" && rec.msgId.length > 0;
-    });
+        const msgId = typeof rec.msgId === "string"
+            ? rec.msgId.trim()
+            : "";
+        if (!msgId) {
+            continue;
+        }
+        out.push({
+            msgId,
+            msgSeq: typeof rec.msgSeq === "string"
+                ? rec.msgSeq
+                : "",
+            chatType: typeof rec.chatType === "number" && Number.isFinite(rec.chatType)
+                ? rec.chatType
+                : 0,
+            peerUid: typeof rec.peerUid === "string"
+                ? rec.peerUid
+                : "",
+            recalledAt: typeof rec.recalledAt === "number" && Number.isFinite(rec.recalledAt)
+                ? rec.recalledAt
+                : 0,
+            operatorUid: typeof rec.operatorUid === "string"
+                ? rec.operatorUid
+                : "",
+            operatorName: typeof rec.operatorName === "string"
+                ? rec.operatorName
+                : "",
+            origSenderUid: typeof rec.origSenderUid === "string"
+                ? rec.origSenderUid
+                : "",
+            isSelfRecall: Boolean(rec.isSelfRecall),
+            isAdminRecall: Boolean(rec.isAdminRecall),
+            isTraceless: Boolean(rec.isTraceless),
+            wording: typeof rec.wording === "string"
+                ? rec.wording
+                : "",
+        });
+    }
+    return out;
 }
 
 function extractMsgList(payload: unknown): RawMessageLike[] | null {
@@ -113,7 +267,7 @@ export class AntiRecallFeature implements MainFeature {
     readonly id = "anti-recall";
 
     private env!: MainFeatureEnv;
-    private readonly recalledNotices = new Map<string, RecallNotice>();
+    private db: TypedSqliteDatabase | null = null;
     private readonly groupNameCache = new Map<
         string,
         { expiresAt: number; byUid: Map<string, string> }
@@ -121,17 +275,11 @@ export class AntiRecallFeature implements MainFeature {
 
     private readonly cleanups: Cleanup[] = [];
 
-    private noticesFilePath = "";
-    private saveTimer: NodeJS.Timeout | null = null;
-    private noticesDirty = false;
-
     init(env: MainFeatureEnv): void {
         this.env = env;
         const { ctx } = env;
 
-        this.noticesFilePath = join(ctx.dataDir, NOTICES_FILE_NAME);
-
-        this.loadPersistedNotices();
+        this.initDatabase();
         this.setupRendererBridgeEndpoints();
         this.connectNativeCoreUnit();
         this.installIpcHooks();
@@ -142,31 +290,192 @@ export class AntiRecallFeature implements MainFeature {
         });
 
         ctx.logger.info(
-            `AntiRecall initialized (restored ${this.recalledNotices.size} notice(s))`,
+            `AntiRecall initialized with SQLite (${this.env.stats.persistedRecallCount} notice(s))`,
         );
     }
 
-    onConfigChange(next: CloverUtilsConfig): void {
+    onConfigChange(): void {
         void this.syncNativeCoreConfig();
-
-        if (next.antiRecall.maxPersistCount < this.recalledNotices.size) {
-            this.enforceNoticesLimit(next.antiRecall.maxPersistCount);
-            this.scheduleSaveNotices();
-        }
     }
 
     dispose(): void {
-        if (this.saveTimer) {
-            clearTimeout(this.saveTimer);
-            this.saveTimer = null;
-        }
-        if (this.noticesDirty) {
-            this.flushNoticesToDiskSync();
-        }
         for (const off of this.cleanups.splice(0).toReversed()) {
             off();
         }
         this.groupNameCache.clear();
+        if (this.db) {
+            try {
+                this.db.close();
+            }
+            catch {}
+            this.db = null;
+        }
+    }
+
+    private initDatabase(): void {
+        const db = this.env.ctx.sqlite(RECALL_DB_FILE_NAME);
+        db.exec(`
+            CREATE TABLE IF NOT EXISTS recalled_notices (
+                msg_id TEXT PRIMARY KEY,
+                msg_seq TEXT NOT NULL DEFAULT '',
+                chat_type INTEGER NOT NULL DEFAULT 0,
+                peer_uid TEXT NOT NULL DEFAULT '',
+                recalled_at INTEGER NOT NULL DEFAULT 0,
+                operator_uid TEXT NOT NULL DEFAULT '',
+                operator_name TEXT NOT NULL DEFAULT '',
+                orig_sender_uid TEXT NOT NULL DEFAULT '',
+                is_self_recall INTEGER NOT NULL DEFAULT 0,
+                is_admin_recall INTEGER NOT NULL DEFAULT 0,
+                is_traceless INTEGER NOT NULL DEFAULT 0,
+                wording TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_recalled_notices_recalled_at
+                ON recalled_notices (recalled_at DESC);
+            CREATE INDEX IF NOT EXISTS idx_recalled_notices_peer
+                ON recalled_notices (peer_uid, recalled_at DESC);
+        `);
+        this.db = db;
+        this.migrateLegacyJsonIfPresent();
+        this.env.stats.persistedRecallCount = this.countPersistedNotices();
+    }
+
+    private migrateLegacyJsonIfPresent(): void {
+        if (!this.db) {
+            return;
+        }
+        const legacyPath = join(this.env.ctx.dataDir, LEGACY_NOTICES_FILE_NAME);
+        if (!isExistingRegularFile(legacyPath)) {
+            return;
+        }
+        try {
+            const raw = readFileSync(legacyPath, "utf8");
+            const notices = deserializeLegacyNoticesFile(raw);
+            if (notices.length > 0) {
+                this.db.transaction(() => {
+                    for (const notice of notices) {
+                        this.db!.run(
+                            INSERT_LEGACY_NOTICE_SQL,
+                            noticeToParams(notice),
+                        );
+                    }
+                });
+            }
+            const bakPath = `${legacyPath}.bak`;
+            rmSync(bakPath, { force: true });
+            renameSync(legacyPath, bakPath);
+            this.env.ctx.logger.info(
+                `[AntiRecall] Migrated ${notices.length} legacy JSON notice(s) into SQLite`,
+            );
+        }
+        catch (err) {
+            this.env.ctx.logger.warn(
+                `[AntiRecall] Failed to migrate legacy JSON notices: ${String(err)}`,
+            );
+        }
+    }
+
+    private countPersistedNotices(): number {
+        if (!this.db) {
+            return 0;
+        }
+        try {
+            const row = this.db.queryOne<CountRow>(
+                "SELECT COUNT(*) AS count FROM recalled_notices",
+            );
+            return row && Number.isFinite(Number(row.count))
+                ? Number(row.count)
+                : 0;
+        }
+        catch {
+            return 0;
+        }
+    }
+
+    private getNoticeById(msgId: string): RecallNotice | null {
+        if (!this.db || !msgId) {
+            return null;
+        }
+        try {
+            const row = this.db.queryOne<RecallNoticeRow>(
+                `SELECT ${SELECT_NOTICE_COLUMNS} FROM recalled_notices WHERE msg_id = ?`,
+                [msgId],
+            );
+            return row
+                ? rowToNotice(row)
+                : null;
+        }
+        catch (err) {
+            this.env.ctx.logger.warn(
+                `[AntiRecall] SQLite lookup failed (msgId=${msgId}): ${String(err)}`,
+            );
+            return null;
+        }
+    }
+
+    private getNoticesByIds(rawIds: readonly string[]): Map<string, RecallNotice> {
+        const result = new Map<string, RecallNotice>();
+        if (!this.db || rawIds.length === 0) {
+            return result;
+        }
+        const uniqueIds = Array.from(
+            new Set(rawIds.map(id => id.trim()).filter(Boolean)),
+        );
+        if (uniqueIds.length === 0) {
+            return result;
+        }
+        try {
+            for (let i = 0; i < uniqueIds.length; i += SQL_BATCH_SIZE) {
+                const chunk = uniqueIds.slice(i, i + SQL_BATCH_SIZE);
+                const placeholders = chunk.map(() => "?").join(", ");
+                const rows = this.db.query<RecallNoticeRow>(
+                    `SELECT ${SELECT_NOTICE_COLUMNS} FROM recalled_notices WHERE msg_id IN (${placeholders})`,
+                    chunk,
+                );
+                for (const row of rows) {
+                    const notice = rowToNotice(row);
+                    result.set(notice.msgId, notice);
+                }
+            }
+        }
+        catch (err) {
+            this.env.ctx.logger.warn(
+                `[AntiRecall] SQLite batch lookup failed: ${String(err)}`,
+            );
+        }
+        return result;
+    }
+
+    private upsertNotice(notice: RecallNotice): void {
+        if (!this.db) {
+            return;
+        }
+        try {
+            this.db.run(UPSERT_NOTICE_SQL, noticeToParams(notice));
+        }
+        catch (err) {
+            this.env.ctx.logger.warn(
+                `[AntiRecall] SQLite upsert failed (msgId=${notice.msgId}): ${String(err)}`,
+            );
+        }
+    }
+
+    private updateOperatorName(msgId: string, operatorName: string): boolean {
+        if (!this.db || !msgId || !operatorName) {
+            return false;
+        }
+        try {
+            const res = this.db.run(
+                "UPDATE recalled_notices SET operator_name = ? WHERE msg_id = ? AND operator_name != ?",
+                [operatorName, msgId, operatorName],
+            );
+            return res.changes > 0;
+        }
+        catch (err) {
+            this.env.ctx.logger.warn(
+                `[AntiRecall] SQLite operator update failed (msgId=${msgId}): ${String(err)}`,
+            );
+            return false;
+        }
     }
 
     private connectNativeCoreUnit(): void {
@@ -270,16 +579,16 @@ export class AntiRecallFeature implements MainFeature {
         if (!msgId)
             return;
 
-        const existing = this.recalledNotices.get(msgId);
+        const existing = this.getNoticeById(msgId);
         const notice: RecallNotice = {
             msgId,
             msgSeq: String(ev.msgSeq ?? existing?.msgSeq ?? ""),
             chatType: Number(ev.chatType ?? existing?.chatType ?? 0),
             peerUid: String(ev.peerUid ?? existing?.peerUid ?? ""),
             recalledAt:
-        Number(ev.recalledAt) > 0
-            ? Number(ev.recalledAt)
-            : Date.now(),
+                Number(ev.recalledAt) > 0
+                    ? Number(ev.recalledAt)
+                    : Date.now(),
             operatorUid: String(ev.operatorUid ?? existing?.operatorUid ?? ""),
             operatorName: existing?.operatorName ?? "",
             origSenderUid: String(ev.origSenderUid ?? existing?.origSenderUid ?? ""),
@@ -292,22 +601,15 @@ export class AntiRecallFeature implements MainFeature {
         };
 
         const isNew = !existing;
-        if (existing) {
-            this.recalledNotices.delete(msgId);
-        }
-        this.recalledNotices.set(msgId, notice);
-
-        const cfg = this.env.config.get().antiRecall;
-        this.enforceNoticesLimit(cfg.maxPersistCount);
+        this.upsertNotice(notice);
 
         if (isNew) {
             this.env.stats.interceptedRecallCount += 1;
+            this.env.stats.persistedRecallCount += 1;
             this.env.ctx.logger.info(
                 `[AntiRecall] Intercepted recall msgId=${msgId} (chatType=${notice.chatType}, peer=${notice.peerUid}, self=${notice.isSelfRecall}, admin=${notice.isAdminRecall}, traceless=${notice.isTraceless})`,
             );
         }
-        this.env.stats.persistedRecallCount = this.recalledNotices.size;
-        this.scheduleSaveNotices();
 
         this.pushAntiRecallEvent({
             type: "recalled",
@@ -356,15 +658,16 @@ export class AntiRecallFeature implements MainFeature {
             if (!resolvedName)
                 return;
 
-            const liveNotice = this.recalledNotices.get(notice.msgId);
-            if (!liveNotice || liveNotice.operatorName === resolvedName)
+            if (!this.updateOperatorName(notice.msgId, resolvedName))
                 return;
 
-            liveNotice.operatorName = resolvedName;
-            this.scheduleSaveNotices();
+            const updatedNotice = this.getNoticeById(notice.msgId);
+            if (!updatedNotice)
+                return;
+
             this.pushAntiRecallEvent({
                 type: "recalled",
-                notice: { ...liveNotice },
+                notice: updatedNotice,
             });
         }
         catch {}
@@ -381,12 +684,18 @@ export class AntiRecallFeature implements MainFeature {
         });
 
         ctx.bridge.handle(
-            BRIDGE_RPC.GET_RECALLED_LIST,
-            (): RecallNotice[] => {
-                if (!this.env.config.get().antiRecall.enabled) {
+            BRIDGE_RPC.GET_RECALLED_BY_IDS,
+            (rawIds: unknown): RecallNotice[] => {
+                if (!this.env.config.get().antiRecall.enabled || !Array.isArray(rawIds)) {
                     return [];
                 }
-                return Array.from(this.recalledNotices.values());
+                const ids = rawIds.filter(
+                    (id): id is string => typeof id === "string" && id.trim().length > 0,
+                );
+                if (ids.length === 0) {
+                    return [];
+                }
+                return Array.from(this.getNoticesByIds(ids).values());
             },
             { exposure: "renderer" },
         );
@@ -424,8 +733,11 @@ export class AntiRecallFeature implements MainFeature {
         msgList: RawMessageLike[],
         cfg: AntiRecallConfig,
     ): void {
-        if (!cfg.enabled)
+        if (!cfg.enabled || msgList.length === 0)
             return;
+
+        const pendingMsgs: RawMessageLike[] = [];
+        const pendingIds: string[] = [];
         for (const msg of msgList) {
             if (
                 !msg
@@ -435,70 +747,21 @@ export class AntiRecallFeature implements MainFeature {
             ) {
                 continue;
             }
-            const knownNotice = this.recalledNotices.get(msg.msgId);
+            pendingMsgs.push(msg);
+            pendingIds.push(msg.msgId);
+        }
+        if (pendingIds.length === 0)
+            return;
+
+        const matched = this.getNoticesByIds(pendingIds);
+        if (matched.size === 0)
+            return;
+
+        for (const msg of pendingMsgs) {
+            const knownNotice = matched.get(msg.msgId!);
             if (knownNotice) {
                 msg.__cloverRecalled = knownNotice;
             }
-        }
-    }
-
-    private enforceNoticesLimit(maxCount: number): void {
-        while (this.recalledNotices.size > maxCount) {
-            const oldestKey = this.recalledNotices.keys().next().value;
-            if (oldestKey === undefined)
-                break;
-            this.recalledNotices.delete(oldestKey);
-        }
-        this.env.stats.persistedRecallCount = this.recalledNotices.size;
-    }
-
-    private loadPersistedNotices(): void {
-        this.recalledNotices.clear();
-
-        if (isExistingRegularFile(this.noticesFilePath)) {
-            try {
-                const raw = readFileSync(this.noticesFilePath, "utf8");
-                for (const notice of deserializeNoticesFile(raw)) {
-                    this.recalledNotices.set(notice.msgId, notice);
-                }
-            }
-            catch (err) {
-                this.env.ctx.logger.warn(
-                    `Failed to read anti-recall notices file: ${String(err)}`,
-                );
-            }
-        }
-
-        this.enforceNoticesLimit(this.env.config.get().antiRecall.maxPersistCount);
-        this.env.stats.persistedRecallCount = this.recalledNotices.size;
-    }
-
-    private scheduleSaveNotices(): void {
-        this.noticesDirty = true;
-        if (this.saveTimer)
-            return;
-        this.saveTimer = this.env.ctx.setTimeout(() => {
-            this.saveTimer = null;
-            if (this.noticesDirty) {
-                this.flushNoticesToDiskSync();
-            }
-        }, 400);
-    }
-
-    private flushNoticesToDiskSync(): void {
-        try {
-            mkdirSync(this.env.ctx.dataDir, { recursive: true });
-            const notices = Array.from(this.recalledNotices.values());
-            const json = JSON.stringify({ version: 2, notices });
-            const tmpPath = `${this.noticesFilePath}.tmp`;
-            writeFileSync(tmpPath, json, "utf8");
-            renameSync(tmpPath, this.noticesFilePath);
-            this.noticesDirty = false;
-        }
-        catch (err) {
-            this.env.ctx.logger.warn(
-                `Failed to save anti-recall notices file: ${String(err)}`,
-            );
         }
     }
 

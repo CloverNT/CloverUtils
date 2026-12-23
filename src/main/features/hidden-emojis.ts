@@ -588,9 +588,9 @@ export class HiddenEmojisFeature implements MainFeature {
     private loadPersistentState(): void {
         const now = Date.now();
 
-        const rawUnavail = this.env.ctx.storage.get(STORAGE_UNAVAILABLE_KEY) as
-            | TimestampRecord
-            | undefined;
+        const rawUnavail = this.env.ctx.storage.get<TimestampRecord>(
+            STORAGE_UNAVAILABLE_KEY,
+        );
         this.unavailableIds.clear();
         if (rawUnavail && typeof rawUnavail === "object") {
             for (const [id, ts] of Object.entries(rawUnavail)) {
@@ -605,9 +605,9 @@ export class HiddenEmojisFeature implements MainFeature {
         }
         this.env.stats.unavailableEmojiCount = this.unavailableIds.size;
 
-        const rawDiscovered = this.env.ctx.storage.get(
+        const rawDiscovered = this.env.ctx.storage.get<DiscoveredCatalogRecord>(
             STORAGE_SERVER_DISCOVERED_KEY,
-        ) as DiscoveredCatalogRecord | undefined;
+        );
         this.serverDiscovered.clear();
         if (rawDiscovered && typeof rawDiscovered === "object") {
             for (const [id, item] of Object.entries(rawDiscovered)) {
@@ -622,9 +622,9 @@ export class HiddenEmojisFeature implements MainFeature {
             }
         }
 
-        const rawAbsent = this.env.ctx.storage.get(STORAGE_SERVER_ABSENT_KEY) as
-            | TimestampRecord
-            | undefined;
+        const rawAbsent = this.env.ctx.storage.get<TimestampRecord>(
+            STORAGE_SERVER_ABSENT_KEY,
+        );
         this.serverAbsent.clear();
         if (rawAbsent && typeof rawAbsent === "object") {
             for (const [id, ts] of Object.entries(rawAbsent)) {

@@ -41,7 +41,7 @@ struct StringReleaseHooks {
 
 [[nodiscard]] inline auto decodeNtString(const RawNtString* raw, const std::size_t maxLen = 2048) -> std::string {
     if (raw == nullptr ||
-        !CloverNT::Memory::isReadable(reinterpret_cast<CloverNT::Memory::Address>(raw), sizeof(RawNtString))) {
+        !CloverNT::Memory::IsReadable(reinterpret_cast<CloverNT::Memory::Address>(raw), sizeof(RawNtString))) {
         return {};
     }
 
@@ -60,7 +60,7 @@ struct StringReleaseHooks {
         return {};
     }
     const std::size_t clamped = static_cast<std::size_t>(std::min<std::uint64_t>(size, maxLen));
-    if (!CloverNT::Memory::isReadable(dataPtr, clamped)) {
+    if (!CloverNT::Memory::IsReadable(dataPtr, clamped)) {
         return {};
     }
     return std::string(reinterpret_cast<const char*>(dataPtr), clamped);

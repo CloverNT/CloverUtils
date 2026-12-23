@@ -26,15 +26,15 @@ jobs:
     name: Lint & Build JS
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 24
           cache: pnpm
 
       - name: Install dependencies
@@ -50,7 +50,7 @@ jobs:
         run: pnpm run build
 
       - name: Upload JS bundle
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: CloverUtils-js-bundle
           path: dist/CloverUtils/
@@ -88,10 +88,10 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       GITHUB_TOKEN: ${{ github.token }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download JS bundle
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           name: CloverUtils-js-bundle
           path: dist/CloverUtils
@@ -128,6 +128,7 @@ jobs:
         if: matrix.target.os == 'windows'
         run: >-
           cmake -S . -B build -G Ninja
+          -D CLOVER_RUNTIME_MODE=desktop
           -D CMAKE_BUILD_TYPE=Release
           -D CMAKE_C_COMPILER=clang-cl
           -D CMAKE_CXX_COMPILER=clang-cl
@@ -137,6 +138,7 @@ jobs:
         if: matrix.target.os == 'linux'
         run: >-
           cmake -S . -B build -G Ninja
+          -D CLOVER_RUNTIME_MODE=desktop
           -D CMAKE_BUILD_TYPE=Release
           -D CMAKE_C_COMPILER=clang-${{ env.LLVM_VERSION }}
           -D CMAKE_CXX_COMPILER=clang++-${{ env.LLVM_VERSION }}
@@ -169,7 +171,7 @@ jobs:
           nm -D --defined-only "$so" | grep -q "clovernt_plugin_load"
 
       - name: Upload Plugin Package
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: CloverUtils-${{ matrix.target.slot }}
           path: dist/
@@ -187,7 +189,7 @@ jobs:
       GH_REPO: ${{ github.repository }}
     steps:
       - name: Download platform artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v7
         with:
           pattern: CloverUtils-*
           path: artifacts

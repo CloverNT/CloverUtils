@@ -20,7 +20,10 @@ function extractRequestedUrls(rawArg: unknown): string[] {
     if (!rawArg || typeof rawArg !== "object") {
         return [];
     }
-    const urls = (rawArg as { urls?: unknown }).urls;
+    const obj = rawArg as { urls?: unknown; checkUrlInfo?: { urls?: unknown } };
+    const urls = Array.isArray(obj.urls)
+        ? obj.urls
+        : obj.checkUrlInfo?.urls;
     return Array.isArray(urls)
         ? urls.filter((u): u is string => typeof u === "string")
         : [];
@@ -46,7 +49,7 @@ export class UrlSafetyBypassFeature implements MainFeature {
     private patchedServices = new WeakSet<object>();
 
     init(env: MainFeatureEnv): void {
-        const { config } = env;
+        const { ctx, config } = env;
         const isEnabled = (): boolean => config.get().enhancement.bypassUrlCheck;
 
         const patchMsgServiceObject = (svc: unknown): void => {
@@ -69,6 +72,16 @@ export class UrlSafetyBypassFeature implements MainFeature {
         };
 
         this.cleanups.push(
+            ctx.ipc.intercept(/(?:^|\/)checkMsgWithUrl$/, {
+                onRequest: (args, callCtx) => {
+                    if (!isEnabled()) {
+                        return;
+                    }
+                    callCtx.respond(
+                        buildSafeUrlResponse(extractRequestedUrls(args[0])),
+                    );
+                },
+            }),
             onWrapperExports(exportsObj => {
                 const msgSvcCtor = exportsObj.NodeIKernelMsgService as
                     | { prototype?: object }

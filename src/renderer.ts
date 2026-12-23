@@ -1,3 +1,5 @@
+import { defineRendererPlugin } from "clover:renderer";
+
 import { initRenderer } from "./renderer/index";
 
-export default initRenderer;
+export default defineRendererPlugin(() => initRenderer());

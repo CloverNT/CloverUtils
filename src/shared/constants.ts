@@ -10,7 +10,7 @@ export const BRIDGE_RPC = {
     CLEAR_UNAVAILABLE_EMOJIS: "clearUnavailableEmojis",
     RELOAD_CHAT_WINDOWS: "reloadChatWindows",
     OPEN_EXTERNAL_URL: "openExternalUrl",
-    GET_RECALLED_LIST: "getRecalledList",
+    GET_RECALLED_BY_IDS: "getRecalledByIds",
     RESOLVE_AVATAR_PENDANTS: "resolveAvatarPendants",
     GET_REACTION_USERS: "getReactionUsers",
 } as const;
