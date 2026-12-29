@@ -52,15 +52,15 @@ export class AutoPokeFeature implements MainFeature {
             overflow: "dropOldest",
         });
 
-        const groupEventId = env.ctx.events.on(
+        const groupEventId = env.ctx.events.monitor(
             "clovernt:group-poke",
-            (ev: GroupPokeEvent) => {
+            ev => {
                 void this.handleGroupPokeEvent(ev);
             },
         );
-        const friendEventId = env.ctx.events.on(
+        const friendEventId = env.ctx.events.monitor(
             "clovernt:friend-poke",
-            (ev: FriendPokeEvent) => {
+            ev => {
                 void this.handleFriendPokeEvent(ev);
             },
         );

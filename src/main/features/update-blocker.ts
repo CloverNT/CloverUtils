@@ -2,7 +2,6 @@ import type { Cleanup } from "@clovernt/sdk";
 import type { MainFeature, MainFeatureEnv } from "./types";
 
 import { normalizeNumericId } from "../../shared";
-import { onWrapperExports, patchMethod } from "../wrapper-hook";
 
 const HOTUPDATE_UNITED_GROUPS = new Set<string>([
     "100083",
@@ -20,11 +19,20 @@ const HOTUPDATE_UNITED_GROUPS = new Set<string>([
     "101205",
     "101206",
     "107791",
+    "108616",
 ]);
 
 function isUpdateGroup(group: unknown): boolean {
     const id = normalizeNumericId(group);
     return Boolean(id && HOTUPDATE_UNITED_GROUPS.has(id));
+}
+
+function extractGroupFromArg(arg: unknown): string {
+    if (!arg || typeof arg !== "object") {
+        return normalizeNumericId(arg);
+    }
+    const obj = arg as Record<string, unknown>;
+    return normalizeNumericId(obj.group);
 }
 
 function extractPushGroup(payload: unknown): string {
@@ -64,29 +72,23 @@ function buildEmptyUnitedConfigData(group: string): Record<string, unknown> {
     };
 }
 
-function filterGroupsInPlace(rawArg: unknown): {
+function filterGroupsArray(rawArg: unknown): {
     hadGroups: boolean;
     remainingCount: number;
-    removedGroups: string[];
 } {
-    if (!Array.isArray(rawArg)) {
-        return { hadGroups: false, remainingCount: 0, removedGroups: [] };
+    const target: unknown[] | null = Array.isArray(rawArg)
+        ? (rawArg as unknown[])
+        : rawArg && typeof rawArg === "object" && Array.isArray((rawArg as { groups?: unknown }).groups)
+            ? (rawArg as { groups: unknown[] }).groups
+            : null;
+    if (!target) {
+        return { hadGroups: false, remainingCount: 0 };
     }
-    const arr = rawArg as unknown[];
-    const removed: string[] = [];
-    const filtered = arr.filter(item => {
-        const id = normalizeNumericId(item);
-        if (id && HOTUPDATE_UNITED_GROUPS.has(id)) {
-            removed.push(id);
-            return false;
-        }
-        return true;
-    });
-    arr.splice(0, arr.length, ...filtered);
+    const filtered = target.filter(item => !isUpdateGroup(item));
+    target.splice(0, target.length, ...filtered);
     return {
         hadGroups: true,
         remainingCount: filtered.length,
-        removedGroups: removed,
     };
 }
 
@@ -94,156 +96,172 @@ export class UpdateBlockerFeature implements MainFeature {
     readonly id = "update-blocker";
 
     private cleanups: Cleanup[] = [];
-    private patchedServices = new WeakSet<object>();
 
     init(env: MainFeatureEnv): void {
         const { ctx, config } = env;
         const isEnabled = (): boolean => config.get().enhancement.disableUpdateCheck;
 
-        const registeredListeners = new Set<{
-            onUnitedConfigUpdate?: (data: unknown) => void;
-        }>();
-        this.cleanups.push(() => {
-            registeredListeners.clear();
-        });
-
-        const notifyEmptyConfigNextTick = (groups: string[]): void => {
-            if (groups.length === 0 || registeredListeners.size === 0) {
-                return;
+        try {
+            const handles = ctx.jsHook.inlineBatch([
+                {
+                    target: {
+                        label: "updateBlocker.loadUnitedCommendConfig",
+                        isAsync: true,
+                        hasStrings: ["[UnitedConfigService]", "loadUnitedCommendConfig start req is:"],
+                        policy: "unique",
+                    },
+                    detour(orig, req: unknown): unknown {
+                        if (isEnabled() && isUpdateGroup(extractGroupFromArg(req))) {
+                            return Promise.resolve("");
+                        }
+                        return orig.call(this, req) as unknown;
+                    },
+                },
+                {
+                    target: {
+                        label: "updateBlocker.loadUnitedSwitchConfig",
+                        isAsync: true,
+                        hasStrings: ["[UnitedConfigService]", "loadUnitedSwitchConfig start req is:"],
+                        policy: "unique",
+                    },
+                    detour(orig, req: unknown): unknown {
+                        if (isEnabled() && isUpdateGroup(extractGroupFromArg(req))) {
+                            return Promise.resolve(false);
+                        }
+                        return orig.call(this, req) as unknown;
+                    },
+                },
+                {
+                    target: {
+                        label: "updateBlocker.fetchUnitedConfigAsync",
+                        isAsync: true,
+                        hasStrings: ["[UnitedConfigService]", "fetchUnitedSwitchConfig start req is:"],
+                        policy: "unique",
+                    },
+                    detour(orig, req: unknown): unknown {
+                        const group = extractGroupFromArg(req);
+                        if (isEnabled() && isUpdateGroup(group)) {
+                            return Promise.resolve(buildEmptyUnitedConfigData(group));
+                        }
+                        return orig.call(this, req) as unknown;
+                    },
+                },
+                {
+                    target: {
+                        label: "updateBlocker.handleUnitedConfigUpdate",
+                        isAsync: true,
+                        hasStrings: ["[UnitedConfigService]", "onUnitedConfigUpdate push united config group is:"],
+                        policy: "unique",
+                    },
+                    detour(orig, payload: unknown): unknown {
+                        if (isEnabled() && isUpdateGroup(extractPushGroup(payload))) {
+                            return Promise.resolve(undefined);
+                        }
+                        return orig.call(this, payload) as unknown;
+                    },
+                },
+                {
+                    target: {
+                        label: "updateBlocker.hotUpdateStart",
+                        hasStrings: ["hotUpdateApi start initStatus"],
+                        policy: "unique",
+                    },
+                    detour(orig, info: unknown): unknown {
+                        if (isEnabled()) {
+                            return undefined;
+                        }
+                        return orig.call(this, info) as unknown;
+                    },
+                },
+            ]);
+            for (const handle of handles) {
+                this.cleanups.push(() => {
+                    handle.remove();
+                });
             }
-            queueMicrotask(() => {
-                for (const group of groups) {
-                    const emptyData = buildEmptyUnitedConfigData(group);
-                    for (const listener of registeredListeners) {
-                        try {
-                            listener.onUnitedConfigUpdate?.(emptyData);
-                        }
-                        catch {}
-                    }
-                }
-            });
-        };
-
-        const patchUnitedConfigServiceObject = (svc: unknown): void => {
-            if (!svc || typeof svc !== "object" || this.patchedServices.has(svc)) {
-                return;
-            }
-            this.patchedServices.add(svc);
-
-            this.cleanups.push(
-                patchMethod(svc, "addKernelUnitedConfigListener", orig => {
-                    return function (this: unknown, ...args: unknown[]): unknown {
-                        const rawListener = args[0];
-                        if (!rawListener || typeof rawListener !== "object") {
-                            return orig.apply(this, args);
-                        }
-                        const listenerObj = rawListener as Record<string, unknown>;
-                        const origOnUpdate = listenerObj.onUnitedConfigUpdate;
-                        if (typeof origOnUpdate !== "function") {
-                            return orig.apply(this, args);
-                        }
-                        const wrappedListener = new Proxy(listenerObj, {
-                            get(target, prop, receiver) {
-                                if (prop === "onUnitedConfigUpdate") {
-                                    return (...cbArgs: unknown[]): unknown => {
-                                        if (isEnabled() && isUpdateGroup(extractPushGroup(cbArgs[0]))) {
-                                            return undefined;
-                                        }
-                                        return (origOnUpdate as (...a: unknown[]) => unknown).apply(
-                                            target,
-                                            cbArgs,
-                                        );
-                                    };
-                                }
-                                return Reflect.get(target, prop, receiver) as unknown;
-                            },
-                        });
-                        registeredListeners.add(listenerObj);
-                        return orig.call(this, wrappedListener, ...args.slice(1));
-                    };
-                }),
-                patchMethod(svc, "loadUnitedConfig", orig => {
-                    return function (this: unknown, ...args: unknown[]): unknown {
-                        const group = normalizeNumericId(args[0]);
-                        if (isEnabled() && group && HOTUPDATE_UNITED_GROUPS.has(group)) {
-                            notifyEmptyConfigNextTick([group]);
-                            return Promise.resolve({
-                                result: 0,
-                                errMsg: "",
-                                configData: buildEmptyUnitedConfigData(group),
-                            });
-                        }
-                        return orig.apply(this, args);
-                    };
-                }),
-                patchMethod(svc, "isUnitedConfigSwitchOn", orig => {
-                    return function (this: unknown, ...args: unknown[]): unknown {
-                        const group = normalizeNumericId(args[0]);
-                        if (isEnabled() && group && HOTUPDATE_UNITED_GROUPS.has(group)) {
-                            return Promise.resolve({
-                                result: 0,
-                                errMsg: "",
-                                isSwitchOn: false,
-                            });
-                        }
-                        return orig.apply(this, args);
-                    };
-                }),
+        }
+        catch (err) {
+            ctx.logger.warn(
+                `[UpdateBlocker] Failed to install main jsHook batch: ${String(err)}`,
             );
+        }
 
-            for (const method of [
-                "registerUnitedConfigPushGroupList",
-                "fetchUnitedCommendConfig",
-                "fetchUnitedSwitchConfig",
-            ] as const) {
-                this.cleanups.push(
-                    patchMethod(svc, method, orig => {
-                        return function (this: unknown, ...args: unknown[]): unknown {
-                            if (!isEnabled()) {
-                                return orig.apply(this, args);
+        try {
+            const registerPatch = ctx.jsHook.patch(
+                {
+                    label: "updateBlocker.registerUnitedConfigList",
+                    hasStrings: ["[UnitedConfigService]", "registerUnitedConfigPushGroupList start, groups is:"],
+                    callsMethods: ["registerUnitedConfigPushGroupList"],
+                    policy: "unique",
+                },
+                [
+                    {
+                        kind: "detourCall",
+                        callee: "registerUnitedConfigPushGroupList",
+                        detour(orig, req: unknown): unknown {
+                            if (isEnabled()) {
+                                const res = filterGroupsArray(req);
+                                if (res.hadGroups && res.remainingCount === 0) {
+                                    return Promise.resolve({ result: 0, errMsg: "" });
+                                }
                             }
-                            const res = filterGroupsInPlace(args[0]);
-                            if (method !== "registerUnitedConfigPushGroupList" && res.removedGroups.length > 0) {
-                                notifyEmptyConfigNextTick(res.removedGroups);
-                            }
-                            if (res.hadGroups && res.remainingCount === 0) {
-                                return Promise.resolve({ result: 0, errMsg: "" });
-                            }
-                            return orig.apply(this, args);
-                        };
-                    }),
-                );
-            }
-        };
+                            return orig.call(this, req) as unknown;
+                        },
+                    },
+                ],
+                { watchFutureScripts: true },
+            );
+            this.cleanups.push(() => {
+                registerPatch.remove();
+            });
+        }
+        catch (err) {
+            ctx.logger.warn(
+                `[UpdateBlocker] Failed to patch registerUnitedConfigList: ${String(err)}`,
+            );
+        }
 
         this.cleanups.push(
-            onWrapperExports(exportsObj => {
-                const unitedCtor = exportsObj.NodeIKernelUnitedConfigService as
-                    | { prototype?: object }
-                    | undefined;
-                if (unitedCtor?.prototype) {
-                    patchUnitedConfigServiceObject(unitedCtor.prototype);
-                }
-
-                const sessionCtor = exportsObj.NodeIQQNTWrapperSession as
-                    | { prototype?: object }
-                    | undefined;
-                if (sessionCtor?.prototype) {
-                    this.cleanups.push(
-                        patchMethod(
-                            sessionCtor.prototype,
-                            "getUnitedConfigService",
-                            orig => {
-                                return function (this: unknown, ...args: unknown[]): unknown {
-                                    const svc = orig.apply(this, args);
-                                    patchUnitedConfigServiceObject(svc);
-                                    return svc;
-                                };
-                            },
-                        ),
-                    );
+            ctx.ipc.onPush(/(?:^|\/)onUnitedConfigUpdate$/, (payload, pushCtx) => {
+                if (isEnabled() && isUpdateGroup(extractPushGroup(payload))) {
+                    pushCtx.cancel();
                 }
             }),
+            ctx.ipc.intercept(
+                /(?:^|\/)nodeIKernelUnitedConfigService\/(?:loadUnitedConfig|isUnitedConfigSwitchOn|fetchUnitedCommendConfig|fetchUnitedSwitchConfig|registerUnitedConfigPushGroupList)$/,
+                {
+                    onRequest: (args, callCtx) => {
+                        if (!isEnabled()) {
+                            return;
+                        }
+                        if (callCtx.command.endsWith("loadUnitedConfig")) {
+                            const group = extractGroupFromArg(args[0]);
+                            if (isUpdateGroup(group)) {
+                                callCtx.respond({
+                                    result: 0,
+                                    errMsg: "",
+                                    configData: buildEmptyUnitedConfigData(group),
+                                });
+                            }
+                            return;
+                        }
+                        if (callCtx.command.endsWith("isUnitedConfigSwitchOn")) {
+                            if (isUpdateGroup(extractGroupFromArg(args[0]))) {
+                                callCtx.respond({
+                                    result: 0,
+                                    errMsg: "",
+                                    isSwitchOn: false,
+                                });
+                            }
+                            return;
+                        }
+                        const res = filterGroupsArray(args[0]);
+                        if (res.hadGroups && res.remainingCount === 0) {
+                            callCtx.respond({ result: 0, errMsg: "" });
+                        }
+                    },
+                },
+            ),
             ctx.ipc.intercept(
                 /(?:^|\/)HotUpdateApi\/(?:start|appRelaunch|appInstallNextTime|getReadyVersionConfig|checkIsReadyVersion|getUpdateStatus)$/,
                 {

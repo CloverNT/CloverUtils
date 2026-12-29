@@ -490,3 +490,19 @@ export function setBoundedMap<K, V>(
     }
     map.set(key, value);
 }
+
+export function unwrapInterstitialUrl(parsed: URL): URL {
+    if (parsed.hostname.toLowerCase() !== "c.pc.qq.com") {
+        return parsed;
+    }
+    for (const param of ["pfurl", "url", "target"]) {
+        const inner = parsed.searchParams.get(param);
+        if (inner && /^https?:\/\//i.test(inner.trim())) {
+            try {
+                return new URL(inner.trim());
+            }
+            catch {}
+        }
+    }
+    return parsed;
+}

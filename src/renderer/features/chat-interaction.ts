@@ -1,7 +1,7 @@
 import type {
     Cleanup,
     CloverStyleHandle,
-    CloverVueInstance,
+    JsHookTargetQuery,
 } from "clover:renderer";
 import type {
     ChatInteractionConfig,
@@ -11,13 +11,89 @@ import type {
 import type { ConfirmDialogMediaItem } from "../ui/confirm-dialog";
 import type { RendererFeature } from "./types";
 
-import { chat, dom, stores, ui, vue, webpack } from "clover:renderer";
+import { chat, dom, stores, ui, webpack } from "clover:renderer";
 import { DEFAULT_CONFIG, toAppImgUrl } from "../../shared";
 import { cloverUtilsApi, rendererLog } from "../bridge-client";
+import { installJsHook } from "../js-hook-helper";
 import {
     disposeConfirmDialogHost,
     showConfirmDialog,
 } from "../ui/confirm-dialog";
+
+const GET_REPLY_ITEMS_QUERY: JsHookTargetQuery = {
+    label: "chat.getReplyItems",
+    arity: 1,
+    isAsync: true,
+    readsProps: [
+        "senderUid",
+        "msgId",
+        "msgSeq",
+        "chatType",
+        "authStore",
+    ],
+    callsMethods: ["getReplyItem", "getRobotType"],
+    policy: "all",
+};
+
+const GUILD_REPLY_TO_QUERY: JsHookTargetQuery = {
+    label: "chat.guildReplyTo",
+    arity: 1,
+    writesProps: ["replyInfo"],
+    readsProps: [
+        "isInDirectMsg",
+        "selfTinyId",
+        "tinyId",
+        "editor",
+    ],
+    callsMethods: ["focus", "insertAt"],
+    policy: "all",
+};
+
+const HANDLE_WINDOW_SHAKE_QUERY: JsHookTargetQuery = {
+    label: "chat.handleWindowShake",
+    arity: 0,
+    isAsync: true,
+    hasStrings: [
+        "发送窗口抖动过于频繁，请稍后重试",
+        "当前已离线，无法发送窗口抖动",
+    ],
+    callsMethods: ["shakeWindow", "sendMsg"],
+    policy: "all",
+};
+
+const RECALL_MSG_QUERY: JsHookTargetQuery = {
+    label: "chat.recallMsg",
+    arity: 1,
+    isAsync: true,
+    hasStrings: ["网络繁忙，消息撤回失败", "撤回失败", "recallMsg"],
+    callsMethods: ["recallMsg"],
+    policy: "all",
+};
+
+const ADD_GROUP_ESSENCE_HANDLER_QUERY: JsHookTargetQuery = {
+    label: "chat.addGroupEssence",
+    arity: 3,
+    isAsync: true,
+    hasStrings: [
+        "[Aio/ChatMsgArea/AddEssence]",
+        "设置群精华成功",
+        "设置群精华失败",
+    ],
+    callsMethods: ["addGroupEssence"],
+    policy: "all",
+};
+
+const SEND_POKE_QUERY: JsHookTargetQuery = {
+    label: "chat.sendPoke",
+    arity: 1,
+    isAsync: true,
+    hasStrings: [
+        "[Aio/PokeInteractService]",
+        "[poke-interact] sendPoke",
+    ],
+    callsMethods: ["canPoke", "sendNudge"],
+    policy: "all",
+};
 
 const STYLE_ID = "cloverutils-chat-interaction-styles";
 const PLUS_ONE_ICON_NAME = "cu_plus_one";
@@ -182,6 +258,13 @@ interface ForwardMsgServiceLike {
     }) => Promise<{ result?: number; errMsg?: string } | undefined>;
 }
 
+interface GuildReplyHostLike {
+    replyInfo?: unknown;
+    editor?: {
+        focus?: () => void;
+    };
+}
+
 interface ContextMenuHandlerFn {
     (
         this: ContextMenuItemLike,
@@ -190,7 +273,6 @@ interface ContextMenuHandlerFn {
         opts?: ContextMenuOptionsArgLike,
         ...rest: unknown[]
     ): unknown;
-    __cuEssenceRawHandler?: ContextMenuHandlerFn;
 }
 
 interface ContextMenuItemLike {
@@ -963,62 +1045,25 @@ export class ChatInteractionFeature implements RendererFeature {
             !this.disposed && this.config.suppressReplyAt;
 
         this.cleanups.push(
-            webpack.patchProto<MsgStoreLike, [MsgRecordLike], Promise<unknown[]>>(
-                {
-                    proto: ["getReplyItems", "setInsertItems", "reply"],
+            installJsHook<MsgStoreLike, [MsgRecordLike], Promise<unknown[]>>(
+                GET_REPLY_ITEMS_QUERY,
+                async function (orig, msgRecord) {
+                    const items = await orig.call(this, msgRecord);
+                    if (!isSuppressActive() || !Array.isArray(items)) {
+                        return items;
+                    }
+                    return stripAutoReplyAtItems(items);
                 },
-                "getReplyItems",
-                orig =>
-                    async function (
-                        this: MsgStoreLike,
-                        msgRecord: MsgRecordLike,
-                    ): Promise<unknown[]> {
-                        const items = await orig.call(this, msgRecord);
-                        if (!isSuppressActive() || !Array.isArray(items)) {
-                            return items;
-                        }
-                        return stripAutoReplyAtItems(items);
-                    },
             ),
-            vue.onComponent(
-                {
-                    props: ["curGuildId", "curChannelId"],
-                    where: (inst: CloverVueInstance) =>
-                        typeof inst.proxy?.replyTo === "function"
-                        && typeof inst.proxy?.removeReply === "function",
-                },
-                {
-                    created(inst) {
-                        const vm = inst.proxy as {
-                            replyTo?: ((target: unknown) => void) & {
-                                __cuGuildReplyPatched?: boolean;
-                            };
-                            replyInfo?: unknown;
-                            editor?: { focus?: () => void };
-                        } | null;
-                        const origReplyTo = vm?.replyTo;
-                        if (
-                            !vm
-                            || typeof origReplyTo !== "function"
-                            || origReplyTo.__cuGuildReplyPatched
-                        ) {
-                            return;
-                        }
-
-                        const wrapped = function (
-                            this: typeof vm,
-                            replyTarget: unknown,
-                        ): void {
-                            if (!isSuppressActive()) {
-                                origReplyTo.call(this, replyTarget);
-                                return;
-                            }
-                            this.replyInfo = replyTarget;
-                            this.editor?.focus?.();
-                        };
-                        wrapped.__cuGuildReplyPatched = true;
-                        vm.replyTo = wrapped;
-                    },
+            installJsHook<GuildReplyHostLike, [unknown], void>(
+                GUILD_REPLY_TO_QUERY,
+                function (orig, replyTarget) {
+                    if (!isSuppressActive()) {
+                        orig.call(this, replyTarget);
+                        return;
+                    }
+                    this.replyInfo = replyTarget;
+                    this.editor?.focus?.();
                 },
             ),
         );
@@ -1031,49 +1076,38 @@ export class ChatInteractionFeature implements RendererFeature {
             this.consumeOrArmWindowShake(peerKey);
 
         this.cleanups.push(
-            webpack.patchProto<
-                WindowShakeControllerLike,
-                unknown[],
-                Promise<unknown>
-            >(
-                {
-                    proto: ["handleWindowShake"],
-                },
-                "handleWindowShake",
-                orig =>
-                    async function (
-                        this: WindowShakeControllerLike,
-                        ...args: unknown[]
-                    ): Promise<unknown> {
-                        if (!isConfirmShakeActive()) {
-                            return orig.apply(this, args);
-                        }
-
-                        const curAio = this.aioStore?.curAioData;
-                        const chatType = curAio?.chatType;
-                        if (chatType !== undefined && Number(chatType) !== 1) {
-                            return orig.apply(this, args);
-                        }
-
-                        if (this.networkStore?.isOffNetwork) {
-                            return orig.apply(this, args);
-                        }
-
-                        const peerUid = normalizeId(curAio?.header?.uid);
-                        if (peerUid && this.lastSendTimestamp instanceof Map) {
-                            const prevTs = this.lastSendTimestamp.get(peerUid);
-                            if (typeof prevTs === "number" && Date.now() - prevTs < 10_000) {
-                                return orig.apply(this, args);
-                            }
-                        }
-
-                        const peerKey = peerUid || "__c2c_shake__";
-                        if (!consumeOrArm(peerKey)) {
-                            return undefined;
-                        }
-
+            installJsHook<WindowShakeControllerLike, unknown[], Promise<unknown>>(
+                HANDLE_WINDOW_SHAKE_QUERY,
+                async function (orig, ...args) {
+                    if (!isConfirmShakeActive()) {
                         return orig.apply(this, args);
-                    },
+                    }
+
+                    const curAio = this.aioStore?.curAioData;
+                    const chatType = curAio?.chatType;
+                    if (chatType !== undefined && Number(chatType) !== 1) {
+                        return orig.apply(this, args);
+                    }
+
+                    if (this.networkStore?.isOffNetwork) {
+                        return orig.apply(this, args);
+                    }
+
+                    const peerUid = normalizeId(curAio?.header?.uid);
+                    if (peerUid && this.lastSendTimestamp instanceof Map) {
+                        const prevTs = this.lastSendTimestamp.get(peerUid);
+                        if (typeof prevTs === "number" && Date.now() - prevTs < 10_000) {
+                            return orig.apply(this, args);
+                        }
+                    }
+
+                    const peerKey = peerUid || "__c2c_shake__";
+                    if (!consumeOrArm(peerKey)) {
+                        return undefined;
+                    }
+
+                    return orig.apply(this, args);
+                },
             ),
         );
     }
@@ -1135,146 +1169,81 @@ export class ChatInteractionFeature implements RendererFeature {
                 : null;
 
         this.cleanups.push(
-            webpack.patchProto<unknown, [MsgRecordLike], Promise<unknown>>(
-                {
-                    proto: ["recallMsg", "removeMsg", "recallNudge"],
-                },
-                "recallMsg",
-                orig =>
-                    async function (
-                        this: unknown,
-                        msgRecord: MsgRecordLike,
-                    ): Promise<unknown> {
-                        const rawMsg = unwrapVueRaw(msgRecord);
-                        if (shouldConfirmRecall(rawMsg)) {
-                            const selfUid = readSelfUid();
-                            const senderUid = normalizeId(rawMsg?.senderUid);
-                            const isOtherMember = Boolean(
-                                selfUid && senderUid && senderUid !== selfUid,
-                            );
-                            const senderName = String(
-                                rawMsg?.sendMemberName || rawMsg?.sendNickName || "",
-                            ).trim();
-                            const previewData = buildMessageConfirmPreview(
-                                rawMsg,
-                                getRecentContextContainer(),
-                            );
+            installJsHook<unknown, [MsgRecordLike], Promise<unknown>>(
+                RECALL_MSG_QUERY,
+                async function (orig, msgRecord) {
+                    const rawMsg = unwrapVueRaw(msgRecord);
+                    if (shouldConfirmRecall(rawMsg)) {
+                        const selfUid = readSelfUid();
+                        const senderUid = normalizeId(rawMsg?.senderUid);
+                        const isOtherMember = Boolean(
+                            selfUid && senderUid && senderUid !== selfUid,
+                        );
+                        const senderName = String(
+                            rawMsg?.sendMemberName || rawMsg?.sendNickName || "",
+                        ).trim();
+                        const previewData = buildMessageConfirmPreview(
+                            rawMsg,
+                            getRecentContextContainer(),
+                        );
 
-                            const confirmed = await showConfirmDialog({
-                                title: isOtherMember ? "撤回成员消息" : "撤回群消息",
-                                message: isOtherMember
-                                    ? `确定撤回群成员${
-                                        senderName
-                                            ? `「${senderName}」`
-                                            : ""
-                                    }的这条消息吗？`
-                                    : "确定撤回这条群消息吗？",
-                                preview: previewData.preview,
-                                fallbackPreview: previewData.fallbackPreview,
-                                mediaItems: previewData.mediaItems,
-                                confirmText: "确定撤回",
-                                danger: true,
-                            });
-                            if (!confirmed) {
-                                return undefined;
-                            }
+                        const confirmed = await showConfirmDialog({
+                            title: isOtherMember ? "撤回成员消息" : "撤回群消息",
+                            message: isOtherMember
+                                ? `确定撤回群成员${
+                                    senderName
+                                        ? `「${senderName}」`
+                                        : ""
+                                }的这条消息吗？`
+                                : "确定撤回这条群消息吗？",
+                            preview: previewData.preview,
+                            fallbackPreview: previewData.fallbackPreview,
+                            mediaItems: previewData.mediaItems,
+                            confirmText: "确定撤回",
+                            danger: true,
+                        });
+                        if (!confirmed) {
+                            return undefined;
                         }
-                        return orig.call(this, msgRecord);
-                    },
+                    }
+                    return orig.call(this, msgRecord);
+                },
+            ),
+            installJsHook<
+                ContextMenuItemLike,
+                [MsgRecordLike, MsgElementLike?, ContextMenuOptionsArgLike?],
+                Promise<unknown>
+            >(
+                ADD_GROUP_ESSENCE_HANDLER_QUERY,
+                async function (orig, msgRecord, element, opts) {
+                    const rawMsg = unwrapVueRaw(msgRecord);
+                    if (shouldConfirmEssence(rawMsg)) {
+                        const senderName = String(
+                            rawMsg?.sendMemberName || rawMsg?.sendNickName || "",
+                        ).trim();
+                        const previewData = buildMessageConfirmPreview(
+                            rawMsg,
+                            getRecentContextContainer(),
+                        );
+                        const confirmed = await showConfirmDialog({
+                            title: "设为群精华",
+                            message: senderName
+                                ? `确定将「${senderName}」的消息设为群精华吗？`
+                                : "确定将这条消息设为群精华吗？",
+                            preview: previewData.preview,
+                            fallbackPreview: previewData.fallbackPreview,
+                            mediaItems: previewData.mediaItems,
+                            confirmText: "设为精华",
+                            danger: false,
+                        });
+                        if (!confirmed) {
+                            return undefined;
+                        }
+                    }
+                    return orig.call(this, msgRecord, element, opts);
+                },
             ),
         );
-
-        const wrapSetEssenceMenuItem = (item: unknown): Cleanup | null => {
-            const rawItem = unwrapVueRaw(item);
-            if (!rawItem || typeof rawItem !== "object")
-                return null;
-            const candidate = rawItem as ContextMenuItemLike;
-            if (candidate.text !== "设为精华")
-                return null;
-
-            const prevOwnDesc = Object.getOwnPropertyDescriptor(
-                candidate,
-                "handler",
-            );
-            const proto = Object.getPrototypeOf(
-                candidate,
-            ) as ContextMenuItemLike | null;
-            const hasProtoOwn
-                = Boolean(proto && proto !== Object.prototype && Object.hasOwn(proto, "handler"));
-            const prevProtoDesc = hasProtoOwn && proto
-                ? Object.getOwnPropertyDescriptor(proto, "handler")
-                : undefined;
-
-            const currentHandler = candidate.handler;
-            if (typeof currentHandler !== "function")
-                return null;
-
-            const origHandler = currentHandler.__cuEssenceRawHandler ?? currentHandler;
-
-            const wrapped: ContextMenuHandlerFn = async function (
-                this: ContextMenuItemLike,
-                msgRecord: MsgRecordLike,
-                element?: MsgElementLike,
-                opts?: ContextMenuOptionsArgLike,
-                ...rest: unknown[]
-            ): Promise<unknown> {
-                const rawMsg = unwrapVueRaw(msgRecord);
-                if (shouldConfirmEssence(rawMsg)) {
-                    const senderName = String(
-                        rawMsg?.sendMemberName || rawMsg?.sendNickName || "",
-                    ).trim();
-                    const previewData = buildMessageConfirmPreview(
-                        rawMsg,
-                        getRecentContextContainer(),
-                    );
-                    const confirmed = await showConfirmDialog({
-                        title: "设为群精华",
-                        message: senderName
-                            ? `确定将「${senderName}」的消息设为群精华吗？`
-                            : "确定将这条消息设为群精华吗？",
-                        preview: previewData.preview,
-                        fallbackPreview: previewData.fallbackPreview,
-                        mediaItems: previewData.mediaItems,
-                        confirmText: "设为精华",
-                        danger: false,
-                    });
-                    if (!confirmed) {
-                        return undefined;
-                    }
-                }
-                return origHandler.call(this, msgRecord, element, opts, ...rest);
-            };
-            wrapped.__cuEssenceRawHandler = origHandler;
-
-            Object.defineProperty(candidate, "handler", {
-                configurable: true,
-                enumerable: false,
-                writable: true,
-                value: wrapped,
-            });
-            if (hasProtoOwn && proto) {
-                Object.defineProperty(proto, "handler", {
-                    configurable: true,
-                    enumerable: prevProtoDesc?.enumerable ?? false,
-                    writable: true,
-                    value: wrapped,
-                });
-            }
-
-            return () => {
-                if (candidate.handler === wrapped) {
-                    if (prevOwnDesc) {
-                        Object.defineProperty(candidate, "handler", prevOwnDesc);
-                    }
-                    else {
-                        Reflect.deleteProperty(candidate, "handler");
-                    }
-                }
-                if (hasProtoOwn && proto && proto.handler === wrapped && prevProtoDesc) {
-                    Object.defineProperty(proto, "handler", prevProtoDesc);
-                }
-            };
-        };
 
         const isPlusOneEnabled = (): boolean =>
             !this.disposed && this.config.enablePlusOne;
@@ -1301,12 +1270,6 @@ export class ChatInteractionFeature implements RendererFeature {
                         return;
 
                     const cleanups: Cleanup[] = [];
-                    for (const item of list) {
-                        const off = wrapSetEssenceMenuItem(item);
-                        if (off) {
-                            cleanups.push(off);
-                        }
-                    }
 
                     const forwardHost = list.find((entry): entry is ContextMenuItemLike =>
                         Boolean(
@@ -1430,36 +1393,25 @@ export class ChatInteractionFeature implements RendererFeature {
         };
 
         this.cleanups.push(
-            webpack.patchProto<
-                PokeServiceLike,
-                [PokeSendParamsLike],
-                Promise<unknown>
-            >(
-                {
-                    proto: ["sendPoke", "recallPoke", "canPoke"],
-                },
-                "sendPoke",
-                orig =>
-                    async function (
-                        this: PokeServiceLike,
-                        params: PokeSendParamsLike,
-                    ): Promise<unknown> {
-                        if (isPokeSpringActive()) {
-                            let allowed = true;
-                            try {
-                                if (typeof this.canPoke === "function") {
-                                    allowed = this.canPoke(params)?.success !== false;
-                                }
-                            }
-                            catch {
-                                allowed = true;
-                            }
-                            if (allowed) {
-                                triggerPokeAnim(params);
+            installJsHook<PokeServiceLike, [PokeSendParamsLike], Promise<unknown>>(
+                SEND_POKE_QUERY,
+                async function (orig, params) {
+                    if (isPokeSpringActive()) {
+                        let allowed = true;
+                        try {
+                            if (typeof this.canPoke === "function") {
+                                allowed = this.canPoke(params)?.success !== false;
                             }
                         }
-                        return orig.call(this, params);
-                    },
+                        catch {
+                            allowed = true;
+                        }
+                        if (allowed) {
+                            triggerPokeAnim(params);
+                        }
+                    }
+                    return orig.call(this, params);
+                },
             ),
         );
     }

@@ -1,27 +1,11 @@
 import type { CloverUtilsConfig } from "../../shared";
 import type { RendererFeature } from "./types";
 
-import { DEFAULT_CONFIG } from "../../shared";
+import { DEFAULT_CONFIG, unwrapInterstitialUrl } from "../../shared";
 import { cloverUtilsApi, rendererLog } from "../bridge-client";
 
 const CLICK_DEDUPE_WINDOW_MS = 320;
 const BARE_DOMAIN_URL_RE = /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,24}(?::\d{1,5})?(?:[/?#]\S*)?$/i;
-
-function unwrapInterstitialUrl(parsed: URL): URL {
-    if (parsed.hostname.toLowerCase() !== "c.pc.qq.com") {
-        return parsed;
-    }
-    for (const param of ["pfurl", "url", "target"]) {
-        const inner = parsed.searchParams.get(param);
-        if (inner && /^https?:\/\//i.test(inner.trim())) {
-            try {
-                return new URL(inner.trim());
-            }
-            catch {}
-        }
-    }
-    return parsed;
-}
 
 function isNativeHandledQqLink(parsed: URL): boolean {
     const host = parsed.hostname.toLowerCase();
@@ -54,9 +38,6 @@ function resolveTextLinkUrl(linkEl: HTMLElement): string {
         return "";
     }
 
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        return "";
-    }
     if (isNativeHandledQqLink(parsed)) {
         return "";
     }

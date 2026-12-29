@@ -1,8 +1,41 @@
-import type { Cleanup, CloverStyleHandle } from "clover:renderer";
+import type { Cleanup, CloverStyleHandle, JsHookTargetQuery } from "clover:renderer";
 import type { CloverUtilsConfig } from "../../shared";
 import type { RendererFeature } from "./types";
 
 import { dom, vue } from "clover:renderer";
+import { installJsHook } from "../js-hook-helper";
+
+const FUNC_MENU_ITEMS_QUERY: JsHookTargetQuery = {
+    label: "updateUi.funcMenu.menuItem",
+    arity: 0,
+    hasStrings: ["聊天记录管理", "检查更新", "退出账号"],
+    callsMethods: ["conditional"],
+    policy: "all",
+};
+
+const FUNC_MENU_UPDATE_POSITION_QUERY: JsHookTargetQuery = {
+    label: "updateUi.funcMenu.updatePosition",
+    arity: 0,
+    readsProps: [
+        "$refs",
+        "menu",
+        "isInMacAudit",
+        "isAppStore",
+        "isNarrow",
+    ],
+    callsMethods: ["getIconItemElement", "getBoundingClientRect", "open"],
+    hasNumbers: [80, 40],
+    policy: "all",
+};
+
+const FUNC_MENU_HANDLE_UPDATE_CLICK_QUERY: JsHookTargetQuery = {
+    label: "updateUi.handleUpdateClick",
+    arity: 0,
+    isAsync: true,
+    hasStrings: ["judgeClickNeedUpdate res is:", "当前已是最新的版本"],
+    callsMethods: ["removeRedDot", "judgeClickNeedUpdate"],
+    policy: "all",
+};
 
 const STYLE_ID = "cloverutils-update-ui-blocker-styles";
 
@@ -54,65 +87,53 @@ export class UpdateUiBlockerFeature implements RendererFeature {
         this.hooked = true;
 
         const isActive = (): boolean => !this.disposed && this.enabled;
-        const patchedMethodBags = new WeakSet<object>();
-
-        const patchMethodsBag = (methods: Record<string, unknown>): Cleanup | null => {
-            if (patchedMethodBags.has(methods)) {
-                return null;
-            }
-            const origCond = methods.conditional;
-            const origPos = methods.updatePosition;
-            if (typeof origCond !== "function" || typeof origPos !== "function") {
-                return null;
-            }
-            patchedMethodBags.add(methods);
-
-            const wrappedCond = function (this: FuncMenuVmLike, ...args: unknown[]): unknown {
-                const res = (origCond as (...a: unknown[]) => unknown).apply(this, args);
-                if (!isActive() || !Array.isArray(res)) {
-                    return res;
-                }
-                const updateType = Number(this.MenuType?.Update ?? 3);
-                return (res as FuncMenuItemLike[]).filter(
-                    item => item?.label !== "检查更新" && item?.type !== updateType,
-                );
-            };
-
-            const wrappedPos = function (this: FuncMenuVmLike, ...args: unknown[]): unknown {
-                if (!isActive() || this.isInMacAudit || this.isAppStore) {
-                    return (origPos as (...a: unknown[]) => unknown).apply(this, args);
-                }
-                const menuRef = this.$refs?.menu;
-                const origOpen = menuRef?.open;
-                if (!menuRef || typeof origOpen !== "function") {
-                    return (origPos as (...a: unknown[]) => unknown).apply(this, args);
-                }
-                menuRef.open = (pos: { x: number; y: number }): unknown =>
-                    origOpen.call(menuRef, { x: pos.x, y: pos.y + 40 });
-                try {
-                    return (origPos as (...a: unknown[]) => unknown).apply(this, args);
-                }
-                finally {
-                    if (menuRef.open !== origOpen) {
-                        menuRef.open = origOpen;
-                    }
-                }
-            };
-
-            methods.conditional = wrappedCond;
-            methods.updatePosition = wrappedPos;
-            return () => {
-                patchedMethodBags.delete(methods);
-                if (methods.conditional === wrappedCond) {
-                    methods.conditional = origCond;
-                }
-                if (methods.updatePosition === wrappedPos) {
-                    methods.updatePosition = origPos;
-                }
-            };
-        };
 
         this.cleanups.push(
+            installJsHook<FuncMenuVmLike, [], unknown>(
+                FUNC_MENU_ITEMS_QUERY,
+                function (orig) {
+                    const res = orig.call(this);
+                    if (!isActive() || !Array.isArray(res)) {
+                        return res;
+                    }
+                    const updateType = Number(this.MenuType?.Update ?? 3);
+                    return (res as FuncMenuItemLike[]).filter(
+                        item => item?.label !== "检查更新" && item?.type !== updateType,
+                    );
+                },
+            ),
+            installJsHook<FuncMenuVmLike, [], unknown>(
+                FUNC_MENU_UPDATE_POSITION_QUERY,
+                function (orig) {
+                    if (!isActive() || this.isInMacAudit || this.isAppStore) {
+                        return orig.call(this);
+                    }
+                    const menuRef = this.$refs?.menu;
+                    const origOpen = menuRef?.open;
+                    if (!menuRef || typeof origOpen !== "function") {
+                        return orig.call(this);
+                    }
+                    menuRef.open = (pos: { x: number; y: number }): unknown =>
+                        origOpen.call(menuRef, { x: pos.x, y: pos.y + 40 });
+                    try {
+                        return orig.call(this);
+                    }
+                    finally {
+                        if (menuRef.open !== origOpen) {
+                            menuRef.open = origOpen;
+                        }
+                    }
+                },
+            ),
+            installJsHook<FuncMenuVmLike, [], Promise<unknown>>(
+                FUNC_MENU_HANDLE_UPDATE_CLICK_QUERY,
+                async function (orig) {
+                    if (isActive()) {
+                        return undefined;
+                    }
+                    return orig.call(this);
+                },
+            ),
             vue.onComponent(
                 {
                     where: inst =>
@@ -121,17 +142,6 @@ export class UpdateUiBlockerFeature implements RendererFeature {
                         && typeof inst.proxy?.updatePosition === "function",
                 },
                 {
-                    beforeCreate: inst => {
-                        const rawType = (inst.raw as { type?: { methods?: unknown } } | null)?.type;
-                        if (rawType?.methods && typeof rawType.methods === "object") {
-                            const off = patchMethodsBag(
-                                rawType.methods as Record<string, unknown>,
-                            );
-                            if (off) {
-                                this.cleanups.push(off);
-                            }
-                        }
-                    },
                     mounted: inst => {
                         const vm = inst.proxy as FuncMenuVmLike | null;
                         if (!vm) {

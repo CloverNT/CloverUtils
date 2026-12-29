@@ -1,8 +1,6 @@
 import type { Cleanup } from "@clovernt/sdk";
 import type { MainFeature, MainFeatureEnv } from "./types";
 
-import { onWrapperExports, patchMethod } from "../wrapper-hook";
-
 interface SafeUrlItem {
     url: string;
     result: number;
@@ -46,30 +44,10 @@ export class UrlSafetyBypassFeature implements MainFeature {
     readonly id = "url-safety-bypass";
 
     private cleanups: Cleanup[] = [];
-    private patchedServices = new WeakSet<object>();
 
     init(env: MainFeatureEnv): void {
         const { ctx, config } = env;
         const isEnabled = (): boolean => config.get().enhancement.bypassUrlCheck;
-
-        const patchMsgServiceObject = (svc: unknown): void => {
-            if (!svc || typeof svc !== "object" || this.patchedServices.has(svc)) {
-                return;
-            }
-            this.patchedServices.add(svc);
-            this.cleanups.push(
-                patchMethod(svc, "checkMsgWithUrl", orig => {
-                    return function (this: unknown, ...args: unknown[]): unknown {
-                        if (!isEnabled()) {
-                            return orig.apply(this, args);
-                        }
-                        return Promise.resolve(
-                            buildSafeUrlResponse(extractRequestedUrls(args[0])),
-                        );
-                    };
-                }),
-            );
-        };
 
         this.cleanups.push(
             ctx.ipc.intercept(/(?:^|\/)checkMsgWithUrl$/, {
@@ -82,34 +60,42 @@ export class UrlSafetyBypassFeature implements MainFeature {
                     );
                 },
             }),
-            onWrapperExports(exportsObj => {
-                const msgSvcCtor = exportsObj.NodeIKernelMsgService as
-                    | { prototype?: object }
-                    | undefined;
-                if (msgSvcCtor?.prototype) {
-                    patchMsgServiceObject(msgSvcCtor.prototype);
-                }
-
-                const sessionCtor = exportsObj.NodeIQQNTWrapperSession as
-                    | { prototype?: object }
-                    | undefined;
-                if (sessionCtor?.prototype) {
-                    this.cleanups.push(
-                        patchMethod(
-                            sessionCtor.prototype,
-                            "getMsgService",
-                            orig => {
-                                return function (this: unknown, ...args: unknown[]): unknown {
-                                    const svc = orig.apply(this, args);
-                                    patchMsgServiceObject(svc);
-                                    return svc;
-                                };
-                            },
-                        ),
-                    );
-                }
-            }),
         );
+
+        try {
+            const handle = ctx.jsHook.patch(
+                {
+                    label: "urlSafety.handleHrefSafeOpen",
+                    isAsync: true,
+                    hasStrings: ["[HrefService]", "qq_builtin"],
+                    callsMethods: ["checkMsgWithUrl"],
+                    policy: "unique",
+                },
+                [
+                    {
+                        kind: "detourCall",
+                        callee: "checkMsgWithUrl",
+                        detour(orig, req: unknown): unknown {
+                            if (!isEnabled()) {
+                                return orig.call(this, req) as unknown;
+                            }
+                            return Promise.resolve(
+                                buildSafeUrlResponse(extractRequestedUrls(req)),
+                            );
+                        },
+                    },
+                ],
+                { watchFutureScripts: true },
+            );
+            this.cleanups.push(() => {
+                handle.remove();
+            });
+        }
+        catch (err) {
+            ctx.logger.warn(
+                `[UrlSafetyBypass] Failed to patch handleHrefSafeOpen: ${String(err)}`,
+            );
+        }
     }
 
     dispose(): void {

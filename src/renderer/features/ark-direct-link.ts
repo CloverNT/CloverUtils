@@ -1,10 +1,10 @@
-import type { Cleanup } from "clover:renderer";
+import type { Cleanup, JsHookTargetQuery } from "clover:renderer";
 import type { CloverUtilsConfig } from "../../shared";
 import type { RendererFeature } from "./types";
 
-import { webpack } from "clover:renderer";
-import { DEFAULT_CONFIG } from "../../shared";
+import { DEFAULT_CONFIG, unwrapInterstitialUrl } from "../../shared";
 import { cloverUtilsApi, rendererLog } from "../bridge-client";
+import { installJsHook } from "../js-hook-helper";
 
 const CLICK_DEDUPE_WINDOW_MS = 320;
 
@@ -67,22 +67,6 @@ function isNativeHandledQqUrl(parsed: URL): boolean {
                 || path.startsWith("/qunrobot/data.html")))
             || (host === "qvideo.qq.com" && path.startsWith("/mixed/m/mqq-entry.html"))
     );
-}
-
-function unwrapInterstitialUrl(parsed: URL): URL {
-    if (parsed.hostname.toLowerCase() !== "c.pc.qq.com") {
-        return parsed;
-    }
-    for (const param of ["pfurl", "url", "target"]) {
-        const inner = parsed.searchParams.get(param);
-        if (inner && /^https?:\/\//i.test(inner.trim())) {
-            try {
-                return new URL(inner.trim());
-            }
-            catch {}
-        }
-    }
-    return parsed;
 }
 
 function normalizeDirectWebUrl(
@@ -247,6 +231,60 @@ function resolveArkDirectUrl(arkSource: unknown, fallbackUrl?: unknown): string 
         : "";
 }
 
+function extractSchemaFallbackUrl(raw: unknown): unknown {
+    if (typeof raw !== "string") {
+        return raw;
+    }
+    const trimmed = raw.trim();
+    if (!trimmed.startsWith("{")) {
+        return raw;
+    }
+    try {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        if (parsed && typeof parsed === "object") {
+            return parsed.pcJumpUrl ?? parsed.jumpUrl ?? raw;
+        }
+    }
+    catch {}
+    return raw;
+}
+
+const ARK_STRATEGY_PROCESSOR_QUERY: JsHookTargetQuery = {
+    label: "ark.getStrategyProcessor",
+    arity: 2,
+    readsProps: ["arkStrategyMap"],
+    hasStrings: [
+        "[message/ArkStrategyMapService]",
+        "getStrategyProcessor arkEventProcessor is null",
+    ],
+    policy: "all",
+};
+
+const ARK_HANDLE_CLICK_OPEN_URL_QUERY: JsHookTargetQuery = {
+    label: "ark.handleArkClickOpenUrl",
+    arity: 1,
+    isAsync: true,
+    hasStrings: [
+        "[message/ArkManagerService]",
+        "openUrl is preview black click",
+        "strategyKey target, open with processor",
+    ],
+    callsMethods: ["getStrategyProcessor", "checkBizSrcJumpUrlInWhite"],
+    policy: "all",
+};
+
+const ARK_RICH_UI_SCHEMA_CLICK_QUERY: JsHookTargetQuery = {
+    label: "ark.handleSchemaClick",
+    arity: 2,
+    isAsync: true,
+    hasStrings: [
+        "onSchemaClick:",
+        "mqqapi://service_notification/open_authorization_dialog",
+    ],
+    callsMethods: ["publicAccountTianshuReportClk", "getStrategyProcessor"],
+    policy: "all",
+};
+
 interface ArkManagerInstanceLike {
     curArkData?: {
         cacheClickArkInfo?: unknown;
@@ -282,97 +320,72 @@ export class ArkDirectLinkFeature implements RendererFeature {
         };
 
         this.cleanups.push(
-            webpack.patchProto<unknown, [unknown, unknown], unknown>(
-                {
-                    proto: ["getStrategyProcessor"],
-                },
-                "getStrategyProcessor",
-                orig =>
-                    function (
-                        this: unknown,
-                        type: unknown,
-                        context: unknown,
-                    ): unknown {
-                        if (isEnabled() && context && typeof context === "object") {
-                            const directUrl = resolveArkDirectUrl(
-                                Reflect.get(context, "clickArkInfo"),
-                                Reflect.get(context, "url"),
-                            );
-                            if (directUrl) {
-                                return {
-                                    execute: () => {
-                                        openDirect(directUrl);
-                                    },
-                                };
-                            }
-                        }
-                        return orig.call(this, type, context);
-                    },
-            ),
-            webpack.patchProto<ArkManagerInstanceLike, [unknown], unknown>(
-                {
-                    proto: ["handleArkClickOpenUrl", "arkManagerInit"],
-                },
-                "handleArkClickOpenUrl",
-                orig =>
-                    function (
-                        this: ArkManagerInstanceLike,
-                        payload: unknown,
-                    ): unknown {
-                        if (isEnabled()) {
-                            const rawUrl: unknown
-                                = payload && typeof payload === "object"
-                                    ? Reflect.get(payload, "url")
-                                    : undefined;
-                            const directUrl = resolveArkDirectUrl(
-                                this.curArkData?.cacheClickArkInfo,
-                                rawUrl,
-                            );
-                            if (directUrl) {
-                                openDirect(directUrl);
-                                return Promise.resolve();
-                            }
-                        }
-                        return orig.call(this, payload);
-                    },
-            ),
-            webpack.patchProto<RichUiArkInstanceLike, [unknown, unknown?], unknown>(
-                {
-                    proto: [
-                        "openServiceNotificationDialog",
-                        "publicAccountTianshuReportClk",
-                    ],
-                },
-                "openUrl",
-                orig =>
-                    function (
-                        this: RichUiArkInstanceLike,
-                        schemaUrl: unknown,
-                        clickEvent?: unknown,
-                    ): unknown {
-                        if (
-                            isEnabled()
-                            && !this.isFromPreview
-                            && schemaUrl !== "picture_preview"
-                            && !(
-                                typeof schemaUrl === "string"
-                                && schemaUrl.startsWith("mqqapi://service_notification/")
-                            )
-                        ) {
-                            const directUrl = resolveArkDirectUrl(
-                                {
-                                    arkJson: this.data?.arkJson,
-                                    msgRecord: this.msgRecord,
+            installJsHook<unknown, [unknown, unknown], unknown>(
+                ARK_STRATEGY_PROCESSOR_QUERY,
+                function (orig, type, context) {
+                    if (isEnabled() && context && typeof context === "object") {
+                        const directUrl = resolveArkDirectUrl(
+                            Reflect.get(context, "clickArkInfo"),
+                            Reflect.get(context, "url"),
+                        );
+                        if (directUrl) {
+                            return {
+                                execute: () => {
+                                    openDirect(directUrl);
                                 },
-                                schemaUrl,
-                            );
-                            if (directUrl) {
-                                openDirect(directUrl);
-                                return undefined;
-                            }
+                            };
                         }
-                        return orig.call(this, schemaUrl, clickEvent);
-                    },
+                    }
+                    return orig.call(this, type, context);
+                },
+            ),
+            installJsHook<ArkManagerInstanceLike, [unknown], unknown>(
+                ARK_HANDLE_CLICK_OPEN_URL_QUERY,
+                function (orig, payload) {
+                    if (isEnabled()) {
+                        const rawUrl: unknown
+                            = payload && typeof payload === "object"
+                                ? Reflect.get(payload, "url")
+                                : undefined;
+                        const directUrl = resolveArkDirectUrl(
+                            this.curArkData?.cacheClickArkInfo,
+                            rawUrl,
+                        );
+                        if (directUrl) {
+                            openDirect(directUrl);
+                            return Promise.resolve();
+                        }
+                    }
+                    return orig.call(this, payload);
+                },
+            ),
+            installJsHook<RichUiArkInstanceLike, [unknown, unknown?], unknown>(
+                ARK_RICH_UI_SCHEMA_CLICK_QUERY,
+                function (orig, schemaUrl, clickEvent) {
+                    const fallbackUrl = extractSchemaFallbackUrl(schemaUrl);
+                    if (
+                        isEnabled()
+                        && !this.isFromPreview
+                        && fallbackUrl !== "picture_preview"
+                        && !(
+                            typeof fallbackUrl === "string"
+                            && fallbackUrl.startsWith("mqqapi://service_notification/")
+                        )
+                    ) {
+                        const directUrl = resolveArkDirectUrl(
+                            {
+                                arkJson: this.data?.arkJson,
+                                msgRecord: this.msgRecord,
+                            },
+                            fallbackUrl,
+                        );
+                        if (directUrl) {
+                            openDirect(directUrl);
+                            return Promise.resolve();
+                        }
+                    }
+                    return orig.call(this, schemaUrl, clickEvent);
+                },
             ),
         );
     }

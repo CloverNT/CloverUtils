@@ -1,4 +1,4 @@
-import type { Cleanup, MessageEvent } from "@clovernt/sdk";
+import type { Cleanup } from "@clovernt/sdk";
 import type { AvatarPendantQuery } from "../../shared";
 import type { MainFeature, MainFeatureEnv } from "./types";
 
@@ -51,26 +51,39 @@ export class AvatarPendantFeature implements MainFeature {
         this.env = env;
         const { ctx } = env;
 
-        const msgEventId = ctx.events.on("clovernt:message", (ev: MessageEvent) => {
-            if (!ev.vasInfo) {
-                return;
+        const recordUserPendant = (uid: string, uin: string, rawPendantId: unknown): void => {
+            const pid = normalizeNumericId(rawPendantId);
+            const ttl = pid ? USER_PENDANT_TTL_MS : NEGATIVE_PENDANT_TTL_MS;
+            if (uid) {
+                this.setUserCache(`uid:${uid}`, pid, ttl);
             }
-            const pid = normalizeNumericId(ev.vasInfo.pendantId);
+            if (uin) {
+                this.setUserCache(`uin:${uin}`, pid, ttl);
+            }
+        };
+
+        const msgEventId = ctx.events.monitor("clovernt:message", ev => {
+            const pid = normalizeNumericId(ev.vasInfo?.pendantId);
             if (!pid) {
                 return;
             }
-            const uid = ev.senderUid.trim();
-            const uin = normalizeNumericId(ev.senderUin);
-            if (uid) {
-                this.setUserCache(`uid:${uid}`, pid, USER_PENDANT_TTL_MS);
-            }
-            if (uin) {
-                this.setUserCache(`uin:${uin}`, pid, USER_PENDANT_TTL_MS);
-            }
+            recordUserPendant(ev.senderUid.trim(), normalizeNumericId(ev.senderUin), pid);
         });
-        this.cleanups.push(() => {
-            ctx.events.off(msgEventId);
+        const vasEventId = ctx.events.monitor("clovernt:vas-profile-change", ev => {
+            recordUserPendant(
+                ev.vasInfo.uid.trim(),
+                normalizeNumericId(ev.vasInfo.uin),
+                ev.vasInfo.pendantId,
+            );
         });
+        this.cleanups.push(
+            () => {
+                ctx.events.off(msgEventId);
+            },
+            () => {
+                ctx.events.off(vasEventId);
+            },
+        );
 
         ctx.bridge.handle(
             BRIDGE_RPC.RESOLVE_AVATAR_PENDANTS,
